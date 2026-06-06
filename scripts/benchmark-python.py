@@ -9,6 +9,8 @@ Usage:
 
 import argparse
 import json
+import os
+import platform
 import statistics
 import sys
 import time
@@ -16,25 +18,32 @@ from pathlib import Path
 
 try:
     from faster_whisper import WhisperModel
+    import faster_whisper
+    import ctranslate2
 except ImportError:
     print("Error: faster-whisper not installed")
     print("Install with: pip install faster-whisper")
     sys.exit(1)
 
 
-def benchmark_file(model, audio_file, iterations, warmup, verbose):
+def benchmark_file(model, audio_file, iterations, warmup, verbose, language, beam_size):
     """Benchmark a single audio file."""
     print(f"Benchmarking: {Path(audio_file).name}")
     print("=" * 80)
 
     results = []
+    language_arg = None if language == "auto" else language
 
     # Warmup run
     if warmup:
         if verbose:
             print("Running warmup iteration...")
         try:
-            segments, info = model.transcribe(audio_file, beam_size=5, language=None)
+            segments, info = model.transcribe(
+                audio_file,
+                beam_size=beam_size,
+                language=language_arg,
+            )
             list(segments)  # Force evaluation
         except Exception as e:
             print(f"Warning: warmup failed: {e}")
@@ -47,8 +56,12 @@ def benchmark_file(model, audio_file, iterations, warmup, verbose):
             print(f"Iteration {i+1}/{iterations}...")
 
         start = time.time()
-        segments, info = model.transcribe(audio_file, beam_size=5, language=None)
-        segments_list = list(segments)  # Force evaluation
+        segments, info = model.transcribe(
+            audio_file,
+            beam_size=beam_size,
+            language=language_arg,
+        )
+        list(segments)  # Force evaluation
         elapsed = time.time() - start
 
         # Get audio duration from info
@@ -85,8 +98,8 @@ def benchmark_file(model, audio_file, iterations, warmup, verbose):
         "mean_time": statistics.mean(times),
         "median_time": statistics.median(times),
         "std_dev": statistics.stdev(times) if len(times) > 1 else 0.0,
-        "min_rtf": max(rtfs),  # Min time = max RTF
-        "max_rtf": min(rtfs),  # Max time = min RTF
+        "min_rtf": min(rtfs),
+        "max_rtf": max(rtfs),
         "mean_rtf": statistics.mean(rtfs),
         "median_rtf": statistics.median(rtfs),
         "language": results[0]["language"],
@@ -94,6 +107,26 @@ def benchmark_file(model, audio_file, iterations, warmup, verbose):
     }
 
     return stats
+
+
+def runtime_info(args):
+    """Collect environment details that influence benchmark comparability."""
+    return {
+        "implementation": "faster-whisper",
+        "faster_whisper_version": getattr(faster_whisper, "__version__", "unknown"),
+        "ctranslate2_version": getattr(ctranslate2, "__version__", "unknown"),
+        "ctranslate2_module": str(Path(ctranslate2.__file__).resolve()),
+        "python_version": platform.python_version(),
+        "platform": platform.platform(),
+        "device": args.device,
+        "compute_type": args.compute_type,
+        "language": args.language,
+        "beam_size": args.beam_size,
+        "cpu_threads": args.cpu_threads,
+        "num_workers": args.num_workers,
+        "omp_num_threads": os.environ.get("OMP_NUM_THREADS", ""),
+        "ld_library_path": os.environ.get("LD_LIBRARY_PATH", ""),
+    }
 
 
 def print_stats(stats):
@@ -114,8 +147,8 @@ def print_stats(stats):
     print(f"  Std Dev:            {stats['std_dev']:.3f}s")
     print()
     print("Real-Time Factor:")
-    print(f"  Min RTF:            {stats['min_rtf']:.2f}x (fastest)")
-    print(f"  Max RTF:            {stats['max_rtf']:.2f}x (slowest)")
+    print(f"  Min RTF:            {stats['min_rtf']:.2f}x (slowest)")
+    print(f"  Max RTF:            {stats['max_rtf']:.2f}x (fastest)")
     print(f"  Mean RTF:           {stats['mean_rtf']:.2f}x")
     print(f"  Median RTF:         {stats['median_rtf']:.2f}x")
     print()
@@ -140,6 +173,10 @@ def main():
     parser.add_argument("--output-json", help="Save results to JSON file")
     parser.add_argument("--compute-type", default="default", help="Compute type (default, int8, float16, float32)")
     parser.add_argument("--device", default="cpu", help="Device (cpu or cuda)")
+    parser.add_argument("--language", default="auto", help="Language code or 'auto' (default: auto)")
+    parser.add_argument("--beam-size", type=int, default=5, help="Beam search width (default: 5)")
+    parser.add_argument("--cpu-threads", type=int, default=0, help="Number of CPU threads for faster-whisper (default: 0 = auto)")
+    parser.add_argument("--num-workers", type=int, default=1, help="Number of faster-whisper workers (default: 1)")
 
     args = parser.parse_args()
 
@@ -157,6 +194,8 @@ def main():
             args.model,
             device=args.device,
             compute_type=args.compute_type,
+            cpu_threads=args.cpu_threads,
+            num_workers=args.num_workers,
         )
     except Exception as e:
         print(f"Error loading model: {e}")
@@ -169,7 +208,15 @@ def main():
     # Benchmark each file
     all_stats = []
     for audio_file in args.audio_files:
-        stats = benchmark_file(model, audio_file, args.iterations, args.warmup, args.verbose)
+        stats = benchmark_file(
+            model,
+            audio_file,
+            args.iterations,
+            args.warmup,
+            args.verbose,
+            args.language,
+            args.beam_size,
+        )
         if stats:
             all_stats.append(stats)
             print_stats(stats)
@@ -180,7 +227,12 @@ def main():
             "model_path": args.model,
             "compute_type": args.compute_type,
             "device": args.device,
+            "language": args.language,
+            "beam_size": args.beam_size,
+            "cpu_threads": args.cpu_threads,
+            "num_workers": args.num_workers,
             "iterations": args.iterations,
+            "runtime": runtime_info(args),
             "file_stats": all_stats,
         }
 

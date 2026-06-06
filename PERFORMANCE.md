@@ -1,8 +1,10 @@
 # Performance Analysis & Optimization Guide
 
-## Current Performance Status
+This document contains historical measurements from one reference system and should be treated as a tuning guide, not a universal performance guarantee. Always run benchmarks on your target hardware.
 
-### Benchmark Results (harvard.wav - 18.4s audio)
+## Historical Reference Results
+
+### Sample Benchmark Results (harvard.wav - 18.4s audio)
 
 | Configuration | Time | RTF | vs Python |
 |---------------|------|-----|-----------|
@@ -11,16 +13,16 @@
 | **Python (cpu_threads=8, float32)** | 3.38s | 5.43x | optimal |
 | **Python (cpu_threads=8, int8)** | 2.56s | 7.17x | 2.15x faster |
 
-### Key Findings
+### Key Findings (Reference Build)
 
-✅ **Logic Implementation**: 100% accurate match with faster-whisper
+✅ **Core decoding logic** largely follows faster-whisper
 - Temperature fallback logic ✓
 - Quality threshold checking ✓
 - Compression ratio calculation ✓
 - No-speech detection ✓
 - Result selection ✓
 
-❌ **INT8 Quantization**: Not available
+⚠️ **INT8 Quantization** may not be available depending on how CTranslate2 is built
 - C++ CTranslate2 built with OpenBLAS backend
 - INT8 requires Intel MKL or oneDNN backend
 - Python CTranslate2 has INT8 support (different build)
@@ -38,7 +40,7 @@ Total:     5.51s (100%)
 └─ Go/cgo overhead:   ~0.25s (4.6%)
 ```
 
-### Remaining 1.23x Gap Analysis
+### Historical Gap Analysis
 
 | Factor | Impact | Notes |
 |--------|--------|-------|
@@ -69,7 +71,7 @@ export OMP_NUM_THREADS=12
 
 ### 2. Model Configuration ✅
 
-All parameters now match faster-whisper exactly:
+Core parameters were aligned with faster-whisper in this reference build:
 - Encoder pre-computation (saves ~30s per file)
 - Temperature-dependent beam search
 - Correct quality thresholds
@@ -153,7 +155,7 @@ export OMP_NUM_THREADS=12  # Adjust for your CPU
 ./bin/whisper-ct2 --model ./whisper-small-ct2 audio.wav
 ```
 
-**Result**: 5.5s for 18.4s audio (RTF: 3.34x) - Very competitive!
+**Reference result**: 5.5s for 18.4s audio (RTF: 3.34x)
 
 ### For Maximum Performance (Advanced)
 
@@ -161,14 +163,12 @@ export OMP_NUM_THREADS=12  # Adjust for your CPU
 2. Use INT8 quantization
 3. Optimize audio loading with FFmpeg
 
-**Expected Result**: ~2.5-3.0s for 18.4s audio (RTF: 6-7x)
+**Potential result**: ~2.5-3.0s for 18.4s audio (RTF: 6-7x), depending on backend and hardware
 
 ### For Current Setup (Recommended)
 
-The **1.23x gap vs Python is excellent** for a Go→C++→CTranslate2 stack. This is:
-- Better than most language bindings
-- Production-ready performance
-- Much better than the original 11x gap we started with!
+In this historical dataset, Go trailed Python by about 1.23x.
+Treat this as a reference point only and re-measure on your deployment target.
 
 ## Environment Variables Reference
 

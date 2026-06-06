@@ -1,6 +1,7 @@
 # Benchmark Comparison Scripts
 
 This directory contains scripts for comparing go-whisper-ct2 performance against faster-whisper (Python).
+All numeric values shown in examples are illustrative; run the scripts on your own hardware for real comparisons.
 
 ## Quick Start
 
@@ -22,6 +23,9 @@ This will:
 2. Run faster-whisper Python benchmark (same settings)
 3. Compare and display results side-by-side
 
+`run-comparison.sh` also tries to make Go use the same CTranslate2 runtime
+as the selected Python interpreter, so the comparison is fair.
+
 ## Available Scripts
 
 ### `run-comparison.sh` - Complete Automated Comparison
@@ -40,6 +44,9 @@ Runs both benchmarks and compares results automatically.
 
 # Verbose output
 ./scripts/run-comparison.sh --model ./whisper-base-ct2 --verbose audio.wav
+
+# Use a specific Python interpreter/venv
+./scripts/run-comparison.sh --python ./.venv-bench/bin/python --model ./whisper-base-ct2 audio.wav
 ```
 
 **Output files:**
@@ -252,6 +259,10 @@ If Go and Python show significantly different speeds:
    - Same beam size (default: 5)
    - Same language detection (default: auto)
    - Same number of threads
+
+4. **Check CTranslate2 runtime versions**
+   - Large gaps can happen if Go uses a different CT2 shared library than Python.
+   - `run-comparison.sh` now auto-syncs Go to Python's CT2 runtime when possible.
 
 4. **Try more iterations**
    ```bash

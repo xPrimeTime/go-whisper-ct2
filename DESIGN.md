@@ -215,7 +215,7 @@ void whisper_language_probs_free(whisper_language_prob_t* probs, size_t count);
 
 ## Audio Processing Pipeline
 
-The audio processing matches faster-whisper exactly for transcription parity:
+The audio processing is designed to closely match faster-whisper for transcription parity:
 
 ```
 Audio File (.wav, .mp3, .flac, .ogg)
@@ -239,7 +239,7 @@ Audio File (.wav, .mp3, .flac, .ogg)
          ▼
 ┌─────────────────┐
 │  Mel Filterbank │  80 bins (or 128 for large-v3)
-│  (pre-computed) │  Matches librosa exactly
+│  (pre-computed) │  Closely matches librosa defaults
 └─────────────────┘
          │
          ▼
@@ -281,7 +281,7 @@ Audio File (.wav, .mp3, .flac, .ogg)
 ### Log-Mel Computation
 
 ```cpp
-// Matches faster-whisper exactly
+// Closely follows faster-whisper log-mel computation
 for (auto& row : mel_spec) {
     for (auto& val : row) {
         val = std::log10(std::max(val, 1e-10f));
@@ -573,10 +573,19 @@ func TestErrorHandling(t *testing.T)
 - Test with different languages
 - Benchmark against faster-whisper
 
+## Implemented (2026-06 faster-whisper parity work)
+
+- **Word Timestamps**: per-word timing via CTranslate2 `align()`, exposed as
+  `Segment.Words`. Verified against faster-whisper.
+- **Silero VAD Integration**: Silero v6 ONNX backend (default for `vad_filter`),
+  with an energy/RMS fallback. Verified against faster-whisper.
+- **Long-audio seek** and **token-based prompt conditioning** matching
+  faster-whisper's `generate_segments`.
+
 ## Future Enhancements
 
 1. **GPU Support**: Add CUDA backend support
 2. **Streaming**: Real-time audio transcription
-3. **Word Timestamps**: Per-word timing information
-4. **VAD Integration**: Voice activity detection for better segmentation
-5. **Batch Processing**: Multiple files in parallel
+3. **FFmpeg decode path**: numerical mel parity with faster-whisper's PyAV decode
+   (current libsndfile/libsamplerate path already yields identical transcripts)
+4. **Batch Processing**: Multiple files in parallel

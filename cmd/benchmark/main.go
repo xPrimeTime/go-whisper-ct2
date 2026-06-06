@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"time"
 
@@ -42,31 +43,51 @@ type BenchmarkResult struct {
 
 // BenchmarkStats holds statistical analysis of benchmark results
 type BenchmarkStats struct {
-	AudioFile     string          `json:"audio_file"`
-	Iterations    int             `json:"iterations"`
-	AudioDuration float64         `json:"audio_duration_sec"`
-	MinTime       float64         `json:"min_time_sec"`
-	MaxTime       float64         `json:"max_time_sec"`
-	MeanTime      float64         `json:"mean_time_sec"`
-	MedianTime    float64         `json:"median_time_sec"`
-	StdDev        float64         `json:"std_dev_sec"`
-	MinRTF        float64         `json:"min_rtf"`
-	MaxRTF        float64         `json:"max_rtf"`
-	MeanRTF       float64         `json:"mean_rtf"`
-	MedianRTF     float64         `json:"median_rtf"`
+	AudioFile     string            `json:"audio_file"`
+	Iterations    int               `json:"iterations"`
+	AudioDuration float64           `json:"audio_duration_sec"`
+	MinTime       float64           `json:"min_time_sec"`
+	MaxTime       float64           `json:"max_time_sec"`
+	MeanTime      float64           `json:"mean_time_sec"`
+	MedianTime    float64           `json:"median_time_sec"`
+	StdDev        float64           `json:"std_dev_sec"`
+	MinRTF        float64           `json:"min_rtf"`
+	MaxRTF        float64           `json:"max_rtf"`
+	MeanRTF       float64           `json:"mean_rtf"`
+	MedianRTF     float64           `json:"median_rtf"`
 	AllResults    []BenchmarkResult `json:"all_results"`
 }
 
 // BenchmarkReport holds results for all audio files
 type BenchmarkReport struct {
-	ModelPath   string            `json:"model_path"`
-	ComputeType string            `json:"compute_type"`
-	BeamSize    int               `json:"beam_size"`
-	Threads     int               `json:"threads"`
-	Language    string            `json:"language"`
-	Task        string            `json:"task"`
-	Timestamp   string            `json:"timestamp"`
-	FileStats   []BenchmarkStats  `json:"file_stats"`
+	ModelPath   string           `json:"model_path"`
+	ComputeType string           `json:"compute_type"`
+	BeamSize    int              `json:"beam_size"`
+	Threads     int              `json:"threads"`
+	Language    string           `json:"language"`
+	Task        string           `json:"task"`
+	Timestamp   string           `json:"timestamp"`
+	Runtime     RuntimeInfo      `json:"runtime"`
+	FileStats   []BenchmarkStats `json:"file_stats"`
+}
+
+// RuntimeInfo records environment details that influence benchmark comparability.
+type RuntimeInfo struct {
+	Implementation      string `json:"implementation"`
+	WhisperCT2Version   string `json:"whisper_ct2_version"`
+	CTranslate2Version  string `json:"ctranslate2_version"`
+	CTranslate2Runtime  string `json:"ctranslate2_runtime"`
+	GoVersion           string `json:"go_version"`
+	GOOS                string `json:"goos"`
+	GOARCH              string `json:"goarch"`
+	Device              string `json:"device"`
+	ComputeType         string `json:"compute_type"`
+	Language            string `json:"language"`
+	BeamSize            int    `json:"beam_size"`
+	Threads             int    `json:"threads"`
+	OMPNumThreads       string `json:"omp_num_threads"`
+	LDLibraryPath       string `json:"ld_library_path"`
+	SupportedAudioTypes string `json:"supported_audio_formats"`
 }
 
 func main() {
@@ -120,6 +141,7 @@ func main() {
 		Language:    *language,
 		Task:        *task,
 		Timestamp:   time.Now().Format(time.RFC3339),
+		Runtime:     collectRuntimeInfo(),
 		FileStats:   make([]BenchmarkStats, 0, len(audioFiles)),
 	}
 
@@ -168,6 +190,26 @@ func main() {
 	fmt.Printf("Files processed:            %d\n", len(audioFiles))
 	fmt.Printf("Iterations per file:        %d\n", *iterations)
 	fmt.Println(separator(80))
+}
+
+func collectRuntimeInfo() RuntimeInfo {
+	return RuntimeInfo{
+		Implementation:      "go-whisper-ct2",
+		WhisperCT2Version:   whisper.Version(),
+		CTranslate2Version:  whisper.CTranslate2Version(),
+		CTranslate2Runtime:  os.Getenv("WHISPER_CT2_RUNTIME_SOURCE"),
+		GoVersion:           runtime.Version(),
+		GOOS:                runtime.GOOS,
+		GOARCH:              runtime.GOARCH,
+		Device:              "cpu",
+		ComputeType:         *computeType,
+		Language:            *language,
+		BeamSize:            *beamSize,
+		Threads:             *threads,
+		OMPNumThreads:       os.Getenv("OMP_NUM_THREADS"),
+		LDLibraryPath:       os.Getenv("LD_LIBRARY_PATH"),
+		SupportedAudioTypes: whisper.SupportedAudioFormats(),
+	}
 }
 
 func benchmarkFile(mdl *whisper.Model, audioFile string) BenchmarkStats {
@@ -304,8 +346,8 @@ func printStats(stats BenchmarkStats) {
 	fmt.Printf("  Std Dev:            %.3fs\n", stats.StdDev)
 	fmt.Println()
 	fmt.Println("Real-Time Factor:")
-	fmt.Printf("  Min RTF:            %.2fx (fastest)\n", stats.MinRTF)
-	fmt.Printf("  Max RTF:            %.2fx (slowest)\n", stats.MaxRTF)
+	fmt.Printf("  Min RTF:            %.2fx (slowest)\n", stats.MinRTF)
+	fmt.Printf("  Max RTF:            %.2fx (fastest)\n", stats.MaxRTF)
 	fmt.Printf("  Mean RTF:           %.2fx\n", stats.MeanRTF)
 	fmt.Printf("  Median RTF:         %.2fx\n", stats.MedianRTF)
 	fmt.Println()

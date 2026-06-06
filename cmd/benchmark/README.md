@@ -128,8 +128,8 @@ Transcription Time:
   Std Dev:            0.027s
 
 Real-Time Factor:
-  Min RTF:            3.71x (fastest)
-  Max RTF:            3.91x (slowest)
+  Min RTF:            3.71x (slowest)
+  Max RTF:            3.91x (fastest)
   Mean RTF:           3.81x
   Median RTF:         3.79x
 

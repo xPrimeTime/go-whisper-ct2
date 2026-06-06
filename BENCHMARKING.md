@@ -1,6 +1,7 @@
 # Benchmarking go-whisper-ct2 vs faster-whisper
 
 This guide shows how to compare performance between go-whisper-ct2 and faster-whisper Python implementation.
+Any numeric outputs shown below are example values only; expect different results on different hardware and builds.
 
 ## Prerequisites
 
@@ -442,4 +443,5 @@ Based on testing with `faster-whisper-small` on AMD Ryzen 7 5800X3D (8 cores, 16
 
 **Configuration**: OMP_NUM_THREADS=12 for Go, cpu_threads=0 (default) for Python
 
-**Conclusion**: Go is approximately 1.23x slower than Python, which is typical overhead for Go→C++ bindings compared to Python→C++.
+**Conclusion (example run)**: Go was approximately 1.23x slower than Python in this specific setup.
+Re-run this benchmark on your own hardware before drawing conclusions.

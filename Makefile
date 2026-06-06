@@ -1,7 +1,7 @@
 # go-whisper-ct2 Makefile
 # Build orchestration for C++ library and Go bindings
 
-.PHONY: all build build-cpp build-go build-cli build-benchmark clean test test-cpp test-go install-cpp help
+.PHONY: all build build-cpp build-go build-cli build-benchmark clean test test-cpp test-go install-cpp deps-ct2 deps-onnx clean-deps help
 
 # Configuration
 BUILD_DIR := csrc/build
@@ -9,6 +9,33 @@ BIN_DIR := bin
 INSTALL_PREFIX ?= /usr/local
 CMAKE_BUILD_TYPE ?= Release
 NPROC := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+
+# Pinned CTranslate2 dependency (CPU-only)
+CT2_VERSION ?= 4.7.1
+CT2_TAG := v$(CT2_VERSION)
+DEPS_DIR := .deps
+CT2_SRC_DIR := $(DEPS_DIR)/src/CTranslate2-$(CT2_VERSION)
+CT2_BUILD_DIR := $(DEPS_DIR)/build/ctranslate2-$(CT2_VERSION)
+CT2_PREFIX := $(abspath $(DEPS_DIR)/ctranslate2-$(CT2_VERSION))
+CT2_CURRENT_LINK := $(abspath $(DEPS_DIR)/ctranslate2-current)
+CT2_CMAKE_DIR := $(CT2_PREFIX)/lib/cmake/ctranslate2
+CT2_LIB_DIR := $(CT2_CURRENT_LINK)/lib
+CT2_STAMP := $(CT2_PREFIX)/.installed
+
+# Pinned onnxruntime dependency (for Silero VAD). Prebuilt CPU release.
+WITH_SILERO_VAD ?= ON
+ORT_VERSION ?= 1.20.1
+ORT_PLATFORM ?= linux-x64
+ORT_DIST := onnxruntime-$(ORT_PLATFORM)-$(ORT_VERSION)
+ORT_PREFIX := $(abspath $(DEPS_DIR)/$(ORT_DIST))
+ORT_CURRENT_LINK := $(abspath $(DEPS_DIR)/onnxruntime-current)
+ORT_LIB_DIR := $(ORT_CURRENT_LINK)/lib
+ORT_STAMP := $(ORT_PREFIX)/.installed
+ORT_URL := https://github.com/microsoft/onnxruntime/releases/download/v$(ORT_VERSION)/$(ORT_DIST).tgz
+
+CGO_CFLAGS_BASE := -I$(PWD)/csrc/include
+CGO_LDFLAGS_BASE := -L$(PWD)/$(BUILD_DIR) -lwhisper_ct2 -Wl,-rpath,$(PWD)/$(BUILD_DIR) -Wl,-rpath,$(CT2_LIB_DIR)
+TEST_LD_LIBRARY_PATH := $(PWD)/$(BUILD_DIR):$(CT2_LIB_DIR):$(ORT_LIB_DIR):$(LD_LIBRARY_PATH)
 
 # Default target
 all: build
@@ -20,12 +47,61 @@ $(BUILD_DIR):
 $(BIN_DIR):
 	mkdir -p $(BIN_DIR)
 
+# Fetch/build/install pinned CTranslate2 locally (no Python dependency)
+deps-ct2: $(CT2_STAMP) $(CT2_CURRENT_LINK)
+
+$(CT2_CURRENT_LINK): $(CT2_STAMP)
+	ln -sfn ctranslate2-$(CT2_VERSION) $(DEPS_DIR)/ctranslate2-current
+
+$(CT2_SRC_DIR):
+	@echo "==> Cloning CTranslate2 $(CT2_TAG)..."
+	mkdir -p $(dir $(CT2_SRC_DIR))
+	git clone --depth 1 --branch $(CT2_TAG) --recursive https://github.com/OpenNMT/CTranslate2.git $(CT2_SRC_DIR)
+
+$(CT2_STAMP): $(CT2_SRC_DIR)
+	@echo "==> Building pinned CTranslate2 $(CT2_VERSION)..."
+	mkdir -p $(CT2_BUILD_DIR) $(CT2_PREFIX)
+	cd $(CT2_BUILD_DIR) && cmake $(abspath $(CT2_SRC_DIR)) \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX=$(CT2_PREFIX) \
+		-DCMAKE_INSTALL_LIBDIR=lib \
+		-DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+		-DBUILD_SHARED_LIBS=ON \
+		-DBUILD_CLI=OFF \
+		-DWITH_MKL=OFF \
+		-DWITH_OPENBLAS=ON \
+		-DOPENMP_RUNTIME=COMP \
+		-DWITH_CUDA=OFF
+	$(MAKE) -C $(CT2_BUILD_DIR) -j$(NPROC)
+	$(MAKE) -C $(CT2_BUILD_DIR) install
+	touch $(CT2_STAMP)
+	@echo "==> Pinned CTranslate2 installed at $(CT2_PREFIX)"
+
+# Fetch the prebuilt onnxruntime release locally (for Silero VAD)
+deps-onnx: $(if $(filter ON,$(WITH_SILERO_VAD)),$(ORT_STAMP) $(ORT_CURRENT_LINK))
+
+$(ORT_CURRENT_LINK): $(ORT_STAMP)
+	ln -sfn $(ORT_DIST) $(DEPS_DIR)/onnxruntime-current
+
+$(ORT_STAMP):
+	@echo "==> Fetching onnxruntime $(ORT_VERSION) ($(ORT_PLATFORM))..."
+	mkdir -p $(DEPS_DIR)
+	curl -sL -o $(DEPS_DIR)/$(ORT_DIST).tgz $(ORT_URL)
+	tar xzf $(DEPS_DIR)/$(ORT_DIST).tgz -C $(DEPS_DIR)
+	rm -f $(DEPS_DIR)/$(ORT_DIST).tgz
+	touch $(ORT_STAMP)
+	@echo "==> onnxruntime installed at $(ORT_PREFIX)"
+
 # Build C++ library
-build-cpp: $(BUILD_DIR)
+build-cpp: deps-ct2 deps-onnx $(BUILD_DIR)
 	@echo "==> Building C++ library..."
 	cd $(BUILD_DIR) && cmake .. \
 		-DCMAKE_BUILD_TYPE=$(CMAKE_BUILD_TYPE) \
 		-DCMAKE_INSTALL_PREFIX=$(INSTALL_PREFIX) \
+		-DWHISPER_CT2_CTRANSLATE2_VERSION=$(CT2_VERSION) \
+		-Dctranslate2_DIR=$(CT2_CMAKE_DIR) \
+		-DWITH_SILERO_VAD=$(WITH_SILERO_VAD) \
+		-DONNXRUNTIME_ROOT=$(ORT_CURRENT_LINK) \
 		-DBUILD_SHARED_LIBS=ON
 	$(MAKE) -C $(BUILD_DIR) -j$(NPROC)
 	@echo "==> C++ library built successfully"
@@ -33,24 +109,24 @@ build-cpp: $(BUILD_DIR)
 # Build Go package (requires C++ library)
 build-go: build-cpp
 	@echo "==> Building Go package..."
-	CGO_CFLAGS="-I$(PWD)/csrc/include" \
-	CGO_LDFLAGS="-L$(PWD)/$(BUILD_DIR) -lwhisper_ct2 -Wl,-rpath,$(PWD)/$(BUILD_DIR)" \
+	CGO_CFLAGS="$(CGO_CFLAGS_BASE)" \
+	CGO_LDFLAGS="$(CGO_LDFLAGS_BASE)" \
 	go build ./pkg/whisper/...
 	@echo "==> Go package built successfully"
 
 # Build CLI application
 build-cli: build-go $(BIN_DIR)
 	@echo "==> Building CLI..."
-	CGO_CFLAGS="-I$(PWD)/csrc/include" \
-	CGO_LDFLAGS="-L$(PWD)/$(BUILD_DIR) -lwhisper_ct2 -Wl,-rpath,$(PWD)/$(BUILD_DIR)" \
+	CGO_CFLAGS="$(CGO_CFLAGS_BASE)" \
+	CGO_LDFLAGS="$(CGO_LDFLAGS_BASE)" \
 	go build -o $(BIN_DIR)/whisper-ct2 ./cmd/whisper-ct2
 	@echo "==> CLI built: $(BIN_DIR)/whisper-ct2"
 
 # Build benchmark tool
 build-benchmark: build-go $(BIN_DIR)
 	@echo "==> Building benchmark tool..."
-	CGO_CFLAGS="-I$(PWD)/csrc/include" \
-	CGO_LDFLAGS="-L$(PWD)/$(BUILD_DIR) -lwhisper_ct2 -Wl,-rpath,$(PWD)/$(BUILD_DIR)" \
+	CGO_CFLAGS="$(CGO_CFLAGS_BASE)" \
+	CGO_LDFLAGS="$(CGO_LDFLAGS_BASE)" \
 	go build -o $(BIN_DIR)/whisper-benchmark ./cmd/benchmark
 	@echo "==> Benchmark tool built: $(BIN_DIR)/whisper-benchmark"
 
@@ -65,9 +141,9 @@ test-cpp: build-cpp
 # Run Go tests
 test-go: build-cpp
 	@echo "==> Running Go tests..."
-	CGO_CFLAGS="-I$(PWD)/csrc/include" \
-	CGO_LDFLAGS="-L$(PWD)/$(BUILD_DIR) -lwhisper_ct2" \
-	LD_LIBRARY_PATH=$(PWD)/$(BUILD_DIR) \
+	CGO_CFLAGS="$(CGO_CFLAGS_BASE)" \
+	CGO_LDFLAGS="$(CGO_LDFLAGS_BASE)" \
+	LD_LIBRARY_PATH=$(TEST_LD_LIBRARY_PATH) \
 	go test -v ./pkg/whisper/...
 
 # Run all tests
@@ -96,8 +172,14 @@ clean:
 	go clean ./...
 	@echo "==> Clean complete"
 
-# Deep clean including Go cache
-distclean: clean
+# Clean pinned dependencies
+clean-deps:
+	@echo "==> Cleaning local dependencies..."
+	rm -rf $(DEPS_DIR)
+	@echo "==> Dependency clean complete"
+
+# Deep clean including Go cache and local dependencies
+distclean: clean clean-deps
 	go clean -cache ./...
 
 # Format code
@@ -130,8 +212,11 @@ help:
 	@echo ""
 	@echo "  make install-cpp  - Install C++ library system-wide (requires sudo)"
 	@echo "  make install      - Install CLI to GOPATH/bin"
+	@echo "  make deps-ct2     - Build pinned CTranslate2 $(CT2_VERSION) locally"
+	@echo "  make deps-onnx    - Fetch onnxruntime $(ORT_VERSION) for Silero VAD"
 	@echo ""
 	@echo "  make clean        - Remove build artifacts"
+	@echo "  make clean-deps   - Remove local dependency builds"
 	@echo "  make distclean    - Deep clean including Go cache"
 	@echo ""
 	@echo "  make fmt          - Format Go code"
@@ -141,6 +226,9 @@ help:
 	@echo "Configuration variables:"
 	@echo "  CMAKE_BUILD_TYPE  - CMake build type (default: Release)"
 	@echo "  INSTALL_PREFIX    - Installation prefix (default: /usr/local)"
+	@echo "  CT2_VERSION       - Pinned CTranslate2 version (default: 4.7.1)"
+	@echo "  WITH_SILERO_VAD   - Build Silero ONNX VAD support (default: ON)"
+	@echo "  ORT_VERSION       - Pinned onnxruntime version (default: 1.20.1)"
 	@echo ""
 	@echo "Example:"
 	@echo "  make CMAKE_BUILD_TYPE=Debug build"

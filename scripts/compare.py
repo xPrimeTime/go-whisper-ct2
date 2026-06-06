@@ -11,16 +11,90 @@ import sys
 from pathlib import Path
 
 
+def _normalize_python_stats(py_data):
+    """Return python benchmark stats as a list of per-file dicts."""
+    if "file_stats" in py_data and isinstance(py_data["file_stats"], list):
+        return py_data["file_stats"]
+
+    # Backward-compatibility for an older one-file JSON shape.
+    required = {"audio_file", "mean_time", "min_time", "max_time"}
+    if required.issubset(set(py_data.keys())):
+        return [py_data]
+
+    raise KeyError("python results do not contain 'file_stats' or legacy per-file keys")
+
+
 def load_results(go_file, py_file):
-    """Load results from JSON files."""
+    """Load and pair results from JSON files."""
     with open(go_file) as f:
         go_data = json.load(f)
-        go_stats = go_data["file_stats"][0]
-
     with open(py_file) as f:
-        py_stats = json.load(f)
+        py_data = json.load(f)
 
-    return go_stats, py_stats
+    go_file_stats = go_data["file_stats"]
+    py_file_stats = _normalize_python_stats(py_data)
+
+    py_by_path = {s["audio_file"]: s for s in py_file_stats}
+    py_by_name = {Path(s["audio_file"]).name: s for s in py_file_stats}
+
+    pairs = []
+    missing = []
+
+    for go_stats in go_file_stats:
+        audio_path = go_stats["audio_file"]
+        audio_name = Path(audio_path).name
+        py_stats = py_by_path.get(audio_path) or py_by_name.get(audio_name)
+        if py_stats is None:
+            missing.append(audio_name)
+            continue
+        pairs.append((go_stats, py_stats))
+
+    if not pairs:
+        raise KeyError("no matching audio files between go and python benchmark JSON")
+
+    return pairs, missing
+
+
+def print_runtime_summary(go_file, py_file):
+    """Print top-level runtime metadata when benchmark JSON includes it."""
+    with open(go_file) as f:
+        go_data = json.load(f)
+    with open(py_file) as f:
+        py_data = json.load(f)
+
+    go_runtime = go_data.get("runtime", {})
+    py_runtime = py_data.get("runtime", {})
+    if not go_runtime and not py_runtime:
+        return
+
+    print("=" * 80)
+    print("RUNTIME CONFIGURATION")
+    print("=" * 80)
+
+    def pick(data, *keys):
+        for key in keys:
+            if key in data:
+                return data[key]
+        return ""
+
+    rows = [
+        ("Implementation", pick(go_runtime, "implementation"), pick(py_runtime, "implementation")),
+        ("CT2 Version", pick(go_runtime, "ctranslate2_version"), pick(py_runtime, "ctranslate2_version")),
+        ("CT2 Runtime", pick(go_runtime, "ctranslate2_runtime"), pick(py_runtime, "ctranslate2_module")),
+        ("Compute Type", pick(go_runtime, "compute_type"), pick(py_runtime, "compute_type")),
+        ("Language", pick(go_runtime, "language"), pick(py_runtime, "language")),
+        ("Beam Size", pick(go_runtime, "beam_size"), pick(py_runtime, "beam_size")),
+        ("OMP Threads", pick(go_runtime, "omp_num_threads"), pick(py_runtime, "omp_num_threads")),
+        ("Go Threads", pick(go_runtime, "threads"), ""),
+        ("Python CPU Threads", "", pick(py_runtime, "cpu_threads")),
+        ("Python Workers", "", pick(py_runtime, "num_workers")),
+    ]
+
+    print(f"{'Setting':<24} {'Go':<24} {'Python':<24}")
+    print("-" * 80)
+    for label, go_value, py_value in rows:
+        print(f"{label:<24} {str(go_value):<24} {str(py_value):<24}")
+    print()
 
 
 def print_comparison(go_stats, py_stats):
@@ -133,8 +207,17 @@ def main():
         sys.exit(1)
 
     try:
-        go_stats, py_stats = load_results(go_file, py_file)
-        print_comparison(go_stats, py_stats)
+        pairs, missing = load_results(go_file, py_file)
+        print_runtime_summary(go_file, py_file)
+        for i, (go_stats, py_stats) in enumerate(pairs):
+            if i > 0:
+                print()
+            print_comparison(go_stats, py_stats)
+
+        if missing:
+            print("Warning: missing python results for:")
+            for name in missing:
+                print(f"  - {name}")
     except KeyError as e:
         print(f"Error: Invalid results file format - missing key: {e}")
         sys.exit(1)
