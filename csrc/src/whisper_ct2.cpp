@@ -33,7 +33,7 @@ using namespace whisper_ct2;
 
 
 // Version info
-static const char* VERSION = "1.1.0";
+static const char* VERSION = "1.2.0";
 
 using steady_clock = std::chrono::steady_clock;
 
