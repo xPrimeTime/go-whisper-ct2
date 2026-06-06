@@ -3,6 +3,7 @@
 
 #include <vector>
 #include <cstdint>
+#include <mutex>
 
 namespace whisper_ct2 {
 
@@ -42,8 +43,8 @@ private:
     // Cached filterbanks
     static std::vector<std::vector<float>> mel_80_;
     static std::vector<std::vector<float>> mel_128_;
-    static bool initialized_80_;
-    static bool initialized_128_;
+    static std::once_flag mel_80_once_;
+    static std::once_flag mel_128_once_;
 };
 
 } // namespace whisper_ct2

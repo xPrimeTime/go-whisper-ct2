@@ -7,19 +7,16 @@ namespace whisper_ct2 {
 
 // Static member initialization
 std::vector<float> STFT::hann_window_;
-bool STFT::hann_initialized_ = false;
+std::once_flag STFT::hann_once_;
 
 const std::vector<float>& STFT::hann_window() {
-    if (!hann_initialized_) {
-        // Compute periodic Hann window matching numpy/librosa
-        // window[i] = 0.5 * (1 - cos(2*pi*i/N))
+    std::call_once(hann_once_, [] {
         hann_window_.resize(N_FFT);
         const double scale = 2.0 * M_PI / N_FFT;
         for (int i = 0; i < N_FFT; ++i) {
             hann_window_[i] = static_cast<float>(0.5 * (1.0 - std::cos(scale * i)));
         }
-        hann_initialized_ = true;
-    }
+    });
     return hann_window_;
 }
 

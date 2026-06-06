@@ -84,14 +84,22 @@ std::vector<std::vector<float>> AudioProcessor::compute_mel_spectrogram(
         return std::vector<std::vector<float>>(n_mels);
     }
 
-    // Compute power spectrum via STFT
-    auto power_spectrum = STFT::compute_power_spectrum(samples);
+    // Match faster-whisper's FeatureExtractor:
+    // pad waveform by one hop length, run STFT, then drop the final frame.
+    std::vector<float> padded_samples = samples;
+    padded_samples.resize(samples.size() + HOP_LENGTH, 0.0f);
+
+    auto power_spectrum = STFT::compute_power_spectrum(padded_samples);
     if (power_spectrum.empty() || power_spectrum[0].empty()) {
         return std::vector<std::vector<float>>(n_mels);
     }
 
     const int n_freqs = static_cast<int>(power_spectrum.size());
-    const int n_frames = static_cast<int>(power_spectrum[0].size());
+    const int raw_frames = static_cast<int>(power_spectrum[0].size());
+    const int n_frames = std::max(0, raw_frames - 1);
+    if (n_frames == 0) {
+        return std::vector<std::vector<float>>(n_mels);
+    }
 
     // Get mel filterbank
     const auto& mel_filters = MelFilters::get(n_mels);

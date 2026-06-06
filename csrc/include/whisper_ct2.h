@@ -106,6 +106,7 @@ typedef struct {
     /* Timestamp parameters */
     int32_t max_initial_timestamp_index;  /* Max initial timestamp (default: 50) */
     bool suppress_blank;            /* Suppress blank at beginning (default: true) */
+    bool without_timestamps;        /* Only sample text tokens, no timestamps (default: false) */
 
     /* Suppress tokens (NULL = use model defaults) */
     const int32_t* suppress_tokens;
@@ -115,21 +116,40 @@ typedef struct {
     const char* language;           /* Language code, e.g., "en", or "auto" for detection */
     const char* task;               /* "transcribe" or "translate" */
 
+    /* Prompt options (matching faster-whisper) */
+    const char* initial_prompt;     /* Optional text to provide as a prompt for the first window */
+    const char* prefix;             /* Optional text to provide as a prefix at the beginning of each window */
+    const char* hotwords;           /* Hotwords/hint phrases to the model (has no effect if prefix is not NULL) */
+
     /* Output options */
     bool return_scores;             /* Return confidence scores */
     bool return_no_speech_prob;     /* Return no-speech probability */
-    bool word_timestamps;           /* Compute word-level timestamps (not yet implemented) */
+    bool word_timestamps;           /* Compute word-level timestamps via CT2 alignment */
 
     /* Performance options */
     float no_speech_threshold;      /* Skip chunks with no_speech_prob > this (default: 0.6, 0.0 = disabled) */
     bool condition_on_previous_text; /* Use previous text as context (default: true) */
     float compression_ratio_threshold; /* Skip chunks with compression_ratio > this (default: 2.4, 0.0 = disabled) */
     float logprob_threshold;        /* Skip chunks with avg logprob < this (default: -1.0, 0.0 = disabled) */
+    float prompt_reset_on_temperature; /* Reset prompt context when fallback temperature exceeds this (default: 0.5) */
 
     /* Temperature fallback (for retrying on failure) */
     const float* temperature_fallback; /* Array of temperatures to try (default: [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]) */
     size_t temperature_fallback_count;  /* Number of temperatures (default: 6) */
+
+    /* VAD (Voice Activity Detection) options */
+    bool vad_filter;                /* Enable VAD filtering (default: false) */
+    int32_t vad_mode;               /* 0 = energy/RMS, 1 = Silero ONNX (default: 1) */
+    const char* vad_model_path;     /* Path to silero_vad_v6.onnx (required for Silero mode) */
+    float vad_threshold;            /* Speech threshold in [0, 1] (default: 0.5) */
+    int32_t vad_min_silence_ms;     /* Min silence duration in ms (default: 2000) */
+    int32_t vad_min_speech_ms;      /* Min speech duration in ms (default: 0) */
+    int32_t vad_speech_pad_ms;      /* Padding for speech chunks in ms (default: 400) */
 } whisper_transcribe_options_t;
+
+/* VAD mode constants */
+#define WHISPER_VAD_MODE_ENERGY 0
+#define WHISPER_VAD_MODE_SILERO 1
 
 /* Initialize options with defaults */
 void whisper_transcribe_options_init(whisper_transcribe_options_t* options);
@@ -139,11 +159,20 @@ void whisper_transcribe_options_init(whisper_transcribe_options_t* options);
  * ============================================================================ */
 
 typedef struct {
+    char* word;                     /* Word text (UTF-8), owned by result */
+    float start;                    /* Word start time in seconds */
+    float end;                      /* Word end time in seconds */
+    float probability;              /* Word probability */
+} whisper_word_t;
+
+typedef struct {
     char* text;                     /* Transcribed text (UTF-8), owned by result */
     float start_time;               /* Start time in seconds */
     float end_time;                 /* End time in seconds */
     float score;                    /* Confidence score (if requested) */
     float no_speech_prob;           /* No-speech probability (if requested) */
+    whisper_word_t* words;          /* Word timestamps (NULL unless word_timestamps set), owned by result */
+    size_t word_count;              /* Number of words */
 } whisper_segment_t;
 
 typedef struct {
@@ -239,6 +268,49 @@ whisper_error_t whisper_detect_language_pcm(
 
 /* Free language detection results */
 void whisper_language_probs_free(whisper_language_prob_t* probs, size_t count);
+
+/* ============================================================================
+ * Feature Extraction Utilities
+ * ============================================================================ */
+
+/* Compute log-mel features directly from an audio file.
+ *
+ * @param audio_path    Path to audio file
+ * @param n_mels        Number of mel bins (80 or 128)
+ * @param out_features  Output float buffer in row-major [n_mels * n_frames]
+ * @param out_n_mels    Number of mel rows written
+ * @param out_n_frames  Number of mel frames written
+ * @return              WHISPER_OK on success, error code otherwise
+ */
+whisper_error_t whisper_compute_mel_file(
+    const char* audio_path,
+    int32_t n_mels,
+    float** out_features,
+    size_t* out_n_mels,
+    size_t* out_n_frames
+);
+
+/* Debug helper: tokenize text using the model tokenizer. */
+whisper_error_t whisper_tokenize_text(
+    whisper_model_t model,
+    const char* text,
+    uint32_t** out_tokens,
+    size_t* out_count
+);
+
+/* Debug helper: decode token IDs using the model tokenizer. */
+whisper_error_t whisper_decode_tokens(
+    whisper_model_t model,
+    const uint32_t* tokens,
+    size_t token_count,
+    char** out_text
+);
+
+/* Free a feature buffer returned by whisper_compute_mel_file. */
+void whisper_buffer_free(void* ptr);
+
+/* Free a string returned by whisper_decode_tokens. */
+void whisper_string_free(char* ptr);
 
 /* ============================================================================
  * Utility Functions

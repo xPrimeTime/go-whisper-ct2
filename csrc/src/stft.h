@@ -4,6 +4,7 @@
 #include <vector>
 #include <complex>
 #include <cstdint>
+#include <mutex>
 
 namespace whisper_ct2 {
 
@@ -32,7 +33,7 @@ private:
 
     // Cached Hann window
     static std::vector<float> hann_window_;
-    static bool hann_initialized_;
+    static std::once_flag hann_once_;
 };
 
 } // namespace whisper_ct2

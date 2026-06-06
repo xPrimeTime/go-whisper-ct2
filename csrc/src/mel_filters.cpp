@@ -8,8 +8,8 @@ namespace whisper_ct2 {
 // Static member initialization
 std::vector<std::vector<float>> MelFilters::mel_80_;
 std::vector<std::vector<float>> MelFilters::mel_128_;
-bool MelFilters::initialized_80_ = false;
-bool MelFilters::initialized_128_ = false;
+std::once_flag MelFilters::mel_80_once_;
+std::once_flag MelFilters::mel_128_once_;
 
 float MelFilters::hz_to_mel(float hz) {
     // Slaney formula (used by librosa and faster-whisper)
@@ -113,16 +113,14 @@ std::vector<std::vector<float>> MelFilters::compute_mel_filterbank(int n_mels) {
 
 const std::vector<std::vector<float>>& MelFilters::get(int n_mels) {
     if (n_mels == 80) {
-        if (!initialized_80_) {
+        std::call_once(mel_80_once_, [] {
             mel_80_ = compute_mel_filterbank(80);
-            initialized_80_ = true;
-        }
+        });
         return mel_80_;
     } else if (n_mels == 128) {
-        if (!initialized_128_) {
+        std::call_once(mel_128_once_, [] {
             mel_128_ = compute_mel_filterbank(128);
-            initialized_128_ = true;
-        }
+        });
         return mel_128_;
     } else {
         throw std::invalid_argument("n_mels must be 80 or 128");
