@@ -1,5 +1,15 @@
 package whisper
 
+// VADMode selects the voice-activity-detection backend.
+type VADMode int
+
+const (
+	// VADModeEnergy is a dependency-free RMS energy heuristic.
+	VADModeEnergy VADMode = 0
+	// VADModeSilero uses the Silero v6 ONNX model, matching faster-whisper.
+	VADModeSilero VADMode = 1
+)
+
 // TranscribeOptions configures transcription behavior.
 type TranscribeOptions struct {
 	// BeamSize specifies the beam search width.
@@ -51,6 +61,10 @@ type TranscribeOptions struct {
 	// Default: true
 	SuppressBlank bool
 
+	// WithoutTimestamps only samples text tokens, no timestamps.
+	// Default: false
+	WithoutTimestamps bool
+
 	// SuppressTokens is a list of token IDs to suppress.
 	// nil means use model defaults.
 	SuppressTokens []int32
@@ -66,6 +80,21 @@ type TranscribeOptions struct {
 	// Default: "transcribe"
 	Task string
 
+	// InitialPrompt is optional text to provide as a prompt for the first window.
+	// This can help guide the model's style and vocabulary.
+	// Default: ""
+	InitialPrompt string
+
+	// Prefix is optional text to provide as a prefix at the beginning of each window.
+	// This takes precedence over hotwords.
+	// Default: ""
+	Prefix string
+
+	// Hotwords are hint phrases to the model.
+	// Has no effect if Prefix is set.
+	// Default: ""
+	Hotwords string
+
 	// ReturnScores includes confidence scores in the result.
 	// Default: false
 	ReturnScores bool
@@ -74,8 +103,8 @@ type TranscribeOptions struct {
 	// Default: false
 	ReturnNoSpeechProb bool
 
-	// WordTimestamps enables word-level timestamp computation.
-	// Note: Not yet implemented.
+	// WordTimestamps enables word-level timestamp computation via CT2 alignment.
+	// When enabled, each Segment is populated with per-word timings in Words.
 	// Default: false
 	WordTimestamps bool
 
@@ -100,37 +129,89 @@ type TranscribeOptions struct {
 	// Default: -1.0
 	LogprobThreshold float32
 
+	// PromptResetOnTemperature resets the previous-text prompt context when the
+	// temperature fallback exceeds this value, matching faster-whisper.
+	// Default: 0.5
+	PromptResetOnTemperature float32
+
 	// TemperatureFallback is a list of temperatures to try on quality failure.
 	// If nil, uses default: [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
 	// Set to empty slice to disable fallback.
 	TemperatureFallback []float32
+
+	// VADFilter enables a Voice Activity Detection prefilter.
+	// Non-speech regions are skipped before transcription.
+	// Default: false
+	VADFilter bool
+
+	// VADMode selects the VAD backend: VADModeSilero (faster-whisper parity, the
+	// default) or VADModeEnergy (dependency-free RMS heuristic).
+	VADMode VADMode
+
+	// VADModelPath is the path to silero_vad_v6.onnx, used when VADMode is
+	// VADModeSilero. If empty, a default location is resolved (the
+	// WHISPER_CT2_VAD_MODEL env var, then bundled csrc/assets paths). If the
+	// model cannot be found or loaded, the energy VAD is used as a fallback.
+	VADModelPath string
+
+	// VADThreshold is the speech threshold for VAD.
+	// Probabilities above this value are considered speech.
+	// Default: 0.5
+	VADThreshold float32
+
+	// VADMinSilenceMs is the minimum silence duration in milliseconds.
+	// Wait this long before separating speech chunks.
+	// Default: 2000
+	VADMinSilenceMs int
+
+	// VADMinSpeechMs is the minimum speech duration in milliseconds.
+	// Speech chunks shorter than this are discarded.
+	// Default: 0
+	VADMinSpeechMs int
+
+	// VADSpeechPadMs is the padding for speech chunks in milliseconds.
+	// Final speech chunks are padded by this amount on each side.
+	// Default: 400
+	VADSpeechPadMs int
 }
 
 // DefaultTranscribeOptions returns sensible defaults for transcription.
 func DefaultTranscribeOptions() TranscribeOptions {
 	return TranscribeOptions{
-		BeamSize:                 5,
-		BestOf:                   5,  // Match faster-whisper default
-		Patience:                 1.0,
-		LengthPenalty:            1.0,
-		RepetitionPenalty:        1.0,
-		NoRepeatNgramSize:        0,
-		MaxLength:                448,
-		SamplingTopK:             1,
-		SamplingTemperature:      1.0,
-		MaxInitialTimestampIndex: 50,
-		SuppressBlank:            true,
-		SuppressTokens:           nil,
+		BeamSize:                  5,
+		BestOf:                    5, // Match faster-whisper default
+		Patience:                  1.0,
+		LengthPenalty:             1.0,
+		RepetitionPenalty:         1.0,
+		NoRepeatNgramSize:         0,
+		MaxLength:                 448,
+		SamplingTopK:              1,
+		SamplingTemperature:       1.0,
+		MaxInitialTimestampIndex:  50,
+		SuppressBlank:             true,
+		WithoutTimestamps:         false,
+		SuppressTokens:            nil,
 		Language:                  "auto",
 		Task:                      "transcribe",
+		InitialPrompt:             "",
+		Prefix:                    "",
+		Hotwords:                  "",
 		ReturnScores:              false,
 		ReturnNoSpeechProb:        false,
 		WordTimestamps:            false,
-		NoSpeechThreshold:         0.6,   // Match faster-whisper default
+		NoSpeechThreshold:         0.6, // Match faster-whisper default
 		ConditionOnPreviousText:   true,
-		CompressionRatioThreshold: 2.4,   // Match faster-whisper default
-		LogprobThreshold:          -1.0,  // Match faster-whisper default
-		TemperatureFallback:       nil,   // Use default [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+		CompressionRatioThreshold: 2.4,  // Match faster-whisper default
+		LogprobThreshold:          -1.0, // Match faster-whisper default
+		PromptResetOnTemperature:  0.5,  // Match faster-whisper default
+		TemperatureFallback:       nil,  // Use default [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+		VADFilter:                 false,
+		VADMode:                   VADModeSilero, // Match faster-whisper
+		VADModelPath:              "",
+		VADThreshold:              0.5,
+		VADMinSilenceMs:           2000,
+		VADMinSpeechMs:            0,
+		VADSpeechPadMs:            400,
 	}
 }
 
@@ -261,7 +342,7 @@ func WithNoSpeechProb(enabled bool) Option {
 
 // WithWordTimestamps enables word-level timestamp computation.
 //
-// Note: This feature is not yet implemented.
+// When enabled, each Segment's Words field is populated with per-word timings.
 func WithWordTimestamps(enabled bool) Option {
 	return func(o *TranscribeOptions) {
 		o.WordTimestamps = enabled
@@ -318,5 +399,85 @@ func WithLogprobThreshold(threshold float32) Option {
 func WithTemperatureFallback(temps []float32) Option {
 	return func(o *TranscribeOptions) {
 		o.TemperatureFallback = temps
+	}
+}
+
+// WithInitialPrompt sets the initial prompt for the first window.
+//
+// This can help guide the model's style and vocabulary.
+// The prompt should be a text string that provides context.
+func WithInitialPrompt(prompt string) Option {
+	return func(o *TranscribeOptions) {
+		o.InitialPrompt = prompt
+	}
+}
+
+// WithPrefix sets a prefix at the beginning of each window.
+//
+// This takes precedence over hotwords if both are set.
+// The prefix is added after the timestamp token.
+func WithPrefix(prefix string) Option {
+	return func(o *TranscribeOptions) {
+		o.Prefix = prefix
+	}
+}
+
+// WithHotwords sets hint phrases for the model.
+//
+// Hotwords can help the model recognize specific terms or phrases.
+// Has no effect if Prefix is also set.
+func WithHotwords(hotwords string) Option {
+	return func(o *TranscribeOptions) {
+		o.Hotwords = hotwords
+	}
+}
+
+// WithoutTimestamps disables timestamp generation.
+//
+// When enabled, only text tokens are sampled without timestamps.
+func WithoutTimestamps(without bool) Option {
+	return func(o *TranscribeOptions) {
+		o.WithoutTimestamps = without
+	}
+}
+
+// WithVADFilter enables or disables the VAD prefilter.
+//
+// When enabled, non-speech regions are filtered before transcription.
+// This can improve quality for audio with long silences. The backend is
+// selected by VADMode (Silero by default).
+func WithVADFilter(enabled bool) Option {
+	return func(o *TranscribeOptions) {
+		o.VADFilter = enabled
+	}
+}
+
+// WithVADMode selects the VAD backend (VADModeSilero or VADModeEnergy).
+func WithVADMode(mode VADMode) Option {
+	return func(o *TranscribeOptions) {
+		o.VADMode = mode
+	}
+}
+
+// WithVADModel sets the path to the Silero ONNX model (silero_vad_v6.onnx).
+func WithVADModel(path string) Option {
+	return func(o *TranscribeOptions) {
+		o.VADModelPath = path
+	}
+}
+
+// WithVADOptions configures all built-in VAD parameters.
+//
+// threshold: Speech threshold (default 0.5)
+// minSilenceMs: Minimum silence duration before splitting (default 2000)
+// minSpeechMs: Minimum speech duration (default 0)
+// speechPadMs: Padding around speech chunks (default 400)
+func WithVADOptions(threshold float32, minSilenceMs, minSpeechMs, speechPadMs int) Option {
+	return func(o *TranscribeOptions) {
+		o.VADFilter = true
+		o.VADThreshold = threshold
+		o.VADMinSilenceMs = minSilenceMs
+		o.VADMinSpeechMs = minSpeechMs
+		o.VADSpeechPadMs = speechPadMs
 	}
 }

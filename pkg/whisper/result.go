@@ -6,6 +6,21 @@ import (
 	"time"
 )
 
+// Word represents a single word with timing (when WordTimestamps is enabled).
+type Word struct {
+	// Word is the word text, including any leading space.
+	Word string
+
+	// Start is the start time of this word.
+	Start time.Duration
+
+	// End is the end time of this word.
+	End time.Duration
+
+	// Probability is the alignment probability for this word.
+	Probability float32
+}
+
 // Segment represents a transcribed segment with timing information.
 type Segment struct {
 	// Text is the transcribed text for this segment.
@@ -22,6 +37,9 @@ type Segment struct {
 
 	// NoSpeechProb is the no-speech probability (if ReturnNoSpeechProb was enabled).
 	NoSpeechProb float32
+
+	// Words contains word-level timings (if WordTimestamps was enabled).
+	Words []Word
 }
 
 // Result contains the complete transcription result.

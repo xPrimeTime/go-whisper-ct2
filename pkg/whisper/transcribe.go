@@ -6,6 +6,8 @@ package whisper
 */
 import "C"
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unsafe"
@@ -179,6 +181,7 @@ func toCOptions(opts *TranscribeOptions) C.whisper_transcribe_options_t {
 	cOpts.sampling_temperature = C.float(opts.SamplingTemperature)
 	cOpts.max_initial_timestamp_index = C.int32_t(opts.MaxInitialTimestampIndex)
 	cOpts.suppress_blank = C.bool(opts.SuppressBlank)
+	cOpts.without_timestamps = C.bool(opts.WithoutTimestamps)
 	cOpts.return_scores = C.bool(opts.ReturnScores)
 	cOpts.return_no_speech_prob = C.bool(opts.ReturnNoSpeechProb)
 	cOpts.word_timestamps = C.bool(opts.WordTimestamps)
@@ -186,6 +189,25 @@ func toCOptions(opts *TranscribeOptions) C.whisper_transcribe_options_t {
 	cOpts.condition_on_previous_text = C.bool(opts.ConditionOnPreviousText)
 	cOpts.compression_ratio_threshold = C.float(opts.CompressionRatioThreshold)
 	cOpts.logprob_threshold = C.float(opts.LogprobThreshold)
+	cOpts.prompt_reset_on_temperature = C.float(opts.PromptResetOnTemperature)
+
+	// VAD options
+	cOpts.vad_filter = C.bool(opts.VADFilter)
+	cOpts.vad_mode = C.int32_t(opts.VADMode)
+	cOpts.vad_threshold = C.float(opts.VADThreshold)
+	cOpts.vad_min_silence_ms = C.int32_t(opts.VADMinSilenceMs)
+	cOpts.vad_min_speech_ms = C.int32_t(opts.VADMinSpeechMs)
+	cOpts.vad_speech_pad_ms = C.int32_t(opts.VADSpeechPadMs)
+
+	if opts.VADFilter && opts.VADMode == VADModeSilero {
+		modelPath := opts.VADModelPath
+		if modelPath == "" {
+			modelPath = defaultVADModelPath()
+		}
+		if modelPath != "" {
+			cOpts.vad_model_path = C.CString(modelPath)
+		}
+	}
 
 	if len(opts.TemperatureFallback) > 0 {
 		cOpts.temperature_fallback = (*C.float)(unsafe.Pointer(&opts.TemperatureFallback[0]))
@@ -197,6 +219,15 @@ func toCOptions(opts *TranscribeOptions) C.whisper_transcribe_options_t {
 	}
 	if opts.Task != "" {
 		cOpts.task = C.CString(opts.Task)
+	}
+	if opts.InitialPrompt != "" {
+		cOpts.initial_prompt = C.CString(opts.InitialPrompt)
+	}
+	if opts.Prefix != "" {
+		cOpts.prefix = C.CString(opts.Prefix)
+	}
+	if opts.Hotwords != "" {
+		cOpts.hotwords = C.CString(opts.Hotwords)
 	}
 
 	if len(opts.SuppressTokens) > 0 {
@@ -215,6 +246,41 @@ func freeCOptions(cOpts *C.whisper_transcribe_options_t) {
 	if cOpts.task != nil {
 		C.free(unsafe.Pointer(cOpts.task))
 	}
+	if cOpts.initial_prompt != nil {
+		C.free(unsafe.Pointer(cOpts.initial_prompt))
+	}
+	if cOpts.prefix != nil {
+		C.free(unsafe.Pointer(cOpts.prefix))
+	}
+	if cOpts.hotwords != nil {
+		C.free(unsafe.Pointer(cOpts.hotwords))
+	}
+	if cOpts.vad_model_path != nil {
+		C.free(unsafe.Pointer(cOpts.vad_model_path))
+	}
+}
+
+// defaultVADModelPath resolves the bundled Silero model location, checking the
+// WHISPER_CT2_VAD_MODEL env var first, then common relative locations. Returns
+// "" if not found, in which case the C layer falls back to the energy VAD.
+func defaultVADModelPath() string {
+	if p := os.Getenv("WHISPER_CT2_VAD_MODEL"); p != "" {
+		return p
+	}
+	candidates := []string{
+		"csrc/assets/silero_vad_v6.onnx",
+		filepath.Join("..", "..", "csrc", "assets", "silero_vad_v6.onnx"),
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates,
+			filepath.Join(filepath.Dir(exe), "silero_vad_v6.onnx"))
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			return c
+		}
+	}
+	return ""
 }
 
 // resultFromC converts a C result to a Go Result.
@@ -233,13 +299,27 @@ func resultFromC(cResult *C.whisper_result_t) *Result {
 		var textBuilder strings.Builder
 		for i, cs := range cSegments {
 			text := C.GoString(cs.text)
-			result.Segments[i] = Segment{
+			seg := Segment{
 				Text:         text,
 				Start:        time.Duration(float64(cs.start_time) * float64(time.Second)),
 				End:          time.Duration(float64(cs.end_time) * float64(time.Second)),
 				Score:        float32(cs.score),
 				NoSpeechProb: float32(cs.no_speech_prob),
 			}
+			wordCount := int(cs.word_count)
+			if wordCount > 0 && cs.words != nil {
+				cWords := unsafe.Slice(cs.words, wordCount)
+				seg.Words = make([]Word, wordCount)
+				for j, cw := range cWords {
+					seg.Words[j] = Word{
+						Word:        C.GoString(cw.word),
+						Start:       time.Duration(float64(cw.start) * float64(time.Second)),
+						End:         time.Duration(float64(cw.end) * float64(time.Second)),
+						Probability: float32(cw.probability),
+					}
+				}
+			}
+			result.Segments[i] = seg
 			if i > 0 {
 				textBuilder.WriteString(" ")
 			}

@@ -2,7 +2,7 @@ package whisper
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/../../csrc/include
-#cgo LDFLAGS: -L${SRCDIR}/../../csrc/build -lwhisper_ct2 -lstdc++ -lm
+#cgo LDFLAGS: -L${SRCDIR}/../../csrc/build -lwhisper_ct2 -lstdc++ -lm -Wl,-rpath,${SRCDIR}/../../csrc/build -Wl,-rpath,${SRCDIR}/../../.deps/ctranslate2-current/lib
 
 #include <whisper_ct2.h>
 #include <stdlib.h>

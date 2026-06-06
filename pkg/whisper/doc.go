@@ -52,6 +52,6 @@
 //
 // # Thread Safety
 //
-// Model instances are safe for concurrent use from multiple goroutines.
-// Each transcription call uses its own internal state.
+// Model instances support concurrent transcription calls from multiple goroutines.
+// Do not call Close while other goroutines are actively using the model.
 package whisper
