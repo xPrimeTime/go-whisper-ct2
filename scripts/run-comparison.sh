@@ -28,6 +28,7 @@ GO_THREADS=0
 PYTHON_CPU_THREADS=0
 PYTHON_NUM_WORKERS=1
 PYTHON_DEVICE="cpu"
+USE_PYTHON_CT2=0
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -72,6 +73,10 @@ while [[ $# -gt 0 ]]; do
             PYTHON_DEVICE="$2"
             shift 2
             ;;
+        --python-ct2)
+            USE_PYTHON_CT2=1
+            shift
+            ;;
         --python)
             PYTHON_BIN="$2"
             shift 2
@@ -91,6 +96,8 @@ while [[ $# -gt 0 ]]; do
             echo "  --num-workers N     Python workers (default: 1)"
             echo "  --device TYPE       Python device (default: cpu)"
             echo "  --python PATH       Python interpreter to use (default: python3)"
+            echo "  --python-ct2        Run Go with the CTranslate2 library from the Python package,"
+            echo "                      to compare everything except the CTranslate2 build"
             echo "  -h, --help          Show this help"
             echo ""
             echo "Example:"
@@ -151,8 +158,10 @@ if ! "$PYTHON_BIN" -c "import faster_whisper" 2>/dev/null; then
     exit 1
 fi
 
-# Attempt to align Go benchmark with the same CTranslate2 runtime as Python.
-# This avoids unfair comparisons (e.g., Python wheel CT2 4.7.x vs system CT2 4.6.x).
+# By default Go runs with the CTranslate2 it was built with, which is what users get.
+# --python-ct2 swaps in the library from the Python package instead.
+CT2_LIB_DIR=""
+if [ "$USE_PYTHON_CT2" = 1 ]; then
 CT2_LIB_DIR="$("$PYTHON_BIN" - <<'PY'
 import pathlib
 import sys
@@ -171,6 +180,11 @@ if matches:
     print(str(base))
 PY
 )"
+if [ -z "$CT2_LIB_DIR" ]; then
+    echo "Error: --python-ct2: no CTranslate2 library found in the Python package"
+    exit 1
+fi
+fi
 
 GO_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
 CT2_LINK_DIR=""
@@ -204,9 +218,9 @@ echo "Py threads: $PYTHON_CPU_THREADS"
 echo "Py workers: $PYTHON_NUM_WORKERS"
 echo "Py device:  $PYTHON_DEVICE"
 if [ -n "$CT2_LINK_DIR" ]; then
-    echo "CT2 sync:   using Python wheel CTranslate2 runtime"
+    echo "Go CT2:     from the Python package"
 else
-    echo "CT2 sync:   unavailable (using system CTranslate2 for Go)"
+    echo "Go CT2:     project build"
 fi
 echo ""
 

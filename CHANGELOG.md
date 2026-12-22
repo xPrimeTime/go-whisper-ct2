@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.2.1 (unreleased)
+## v1.2.1 (2026-12-22)
 
 ### Fixed
 
@@ -42,9 +42,14 @@ Results:
 - A missing model returns `ErrModelNotFound` instead of `ErrModelLoadFailed`.
 - C API: `whisper_segment_t.text` keeps its leading space, as in faster-whisper. Go's
   `Segment.Text` is still trimmed.
+- `scripts/run-comparison.sh` benchmarks the project's own CTranslate2 build. Use
+  `--python-ct2` for the previous behavior.
+- `make` picks the ONNX Runtime package for the platform (ARM and macOS are untested).
 - Energy VAD: `VADThreshold` is a position between noise floor and speech level in
   dB, not a fraction of the peak level.
 
 ### Added
 
+- `scripts/package-release.sh`, which builds the prebuilt archive. It now needs an older
+  glibc than before and includes the license texts of the bundled libraries.
 - `Model.NumWorkers` and `whisper_model_num_workers`.

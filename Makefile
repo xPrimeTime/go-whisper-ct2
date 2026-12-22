@@ -58,7 +58,11 @@ CT2_STAMP := $(CT2_PREFIX)/.installed-$(CT2_BACKEND_ID)
 # Pinned onnxruntime dependency (for Silero VAD). Prebuilt CPU release.
 WITH_SILERO_VAD ?= ON
 ORT_VERSION ?= 1.20.1
-ORT_PLATFORM ?= linux-x64
+ifeq ($(shell uname -s),Darwin)
+ORT_PLATFORM ?= $(if $(filter arm64,$(shell uname -m)),osx-arm64,osx-x86_64)
+else
+ORT_PLATFORM ?= $(if $(filter aarch64 arm64,$(shell uname -m)),linux-aarch64,linux-x64)
+endif
 ORT_DIST := onnxruntime-$(ORT_PLATFORM)-$(ORT_VERSION)
 ORT_PREFIX := $(abspath $(DEPS_DIR)/$(ORT_DIST))
 ORT_CURRENT_LINK := $(abspath $(DEPS_DIR)/onnxruntime-current)
@@ -147,7 +151,7 @@ $(ORT_CURRENT_LINK): $(ORT_STAMP)
 $(ORT_STAMP):
 	@echo "==> Fetching onnxruntime $(ORT_VERSION) ($(ORT_PLATFORM))..."
 	mkdir -p $(DEPS_DIR)
-	curl -sL -o $(DEPS_DIR)/$(ORT_DIST).tgz $(ORT_URL)
+	curl -sSfL -o $(DEPS_DIR)/$(ORT_DIST).tgz $(ORT_URL)
 	tar xzf $(DEPS_DIR)/$(ORT_DIST).tgz -C $(DEPS_DIR)
 	rm -f $(DEPS_DIR)/$(ORT_DIST).tgz
 	touch $(ORT_STAMP)

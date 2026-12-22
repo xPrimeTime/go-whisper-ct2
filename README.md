@@ -2,16 +2,16 @@
 
 Go bindings to [CTranslate2](https://github.com/OpenNMT/CTranslate2) for high-quality Whisper speech-to-text inference — **without Python**.
 
-This library targets faster-whisper-compatible transcription quality using the same CTranslate2 inference engine and model format, accessed from Go/C++ instead of Python. Performance depends on hardware, build configuration, and thread settings, so benchmark on your target system.
+This library targets faster-whisper-compatible transcription quality using the same CTranslate2 inference engine and model format, accessed from Go/C++ instead of Python. On x86-64 CPUs it runs at about the same speed as faster-whisper.
 
 ## Features
 
 - High-quality Whisper transcription via CTranslate2
-- Competitive CPU performance with benchmark tooling included
-- No Python dependency — pure Go + C++ implementation
-- Support for all Whisper model sizes (tiny, base, small, medium, large-v3)
+- About as fast as faster-whisper on x86-64 CPUs; benchmark tooling included
+- No Python dependency: Go and C++ only
+- All Whisper model sizes (tiny to large-v3), multilingual and English-only (`.en`)
 - Multiple audio formats (WAV, MP3, FLAC, OGG, AIFF, AU)
-- Automatic language detection (99 languages supported)
+- Automatic language detection (all languages of the model)
 - Translation to English from any supported language
 - Faithful faster-whisper parity: long-audio timestamp seeking, token-based
   prompt conditioning, word-level timestamps, and Silero VAD (all verified
@@ -27,21 +27,26 @@ This library targets faster-whisper-compatible transcription quality using the s
 
 ## Quick Start (100% Python-Free)
 
+On Linux x86-64 you can skip step 1: download the prebuilt CLI from the
+[releases page](https://github.com/xPrimeTime/go-whisper-ct2/releases), extract it and
+run `./whisper-ct2` from the extracted folder.
+
 ```bash
 # 1. Build the project
 git clone https://github.com/xPrimeTime/go-whisper-ct2.git
 cd go-whisper-ct2
 make
-# First build also compiles pinned CTranslate2 4.7.1 into .deps/
+# The first build also compiles oneDNN and CTranslate2 into .deps/ (several minutes)
 
-# 2. Download a model (using git, no Python needed)
+# 2. Download a model (needs git-lfs, no Python)
+git lfs install
 git clone https://huggingface.co/Systran/faster-whisper-small whisper-small-ct2
 
 # 3. Set optimal threading for best performance
 export OMP_NUM_THREADS=8  # Number of physical CPU cores
 
 # 4. Transcribe audio
-./bin/whisper-ct2 -model ./whisper-small-ct2 audio.wav
+./bin/whisper-ct2 -model ./whisper-small-ct2 -compute-type int8 audio.wav
 ```
 
 **No Python required** for download, build, or runtime! Python is only needed if you want to convert custom models with specific quantization.
@@ -81,12 +86,15 @@ sudo apt install cmake build-essential pkg-config \
 sudo dnf install cmake gcc-c++ pkg-config libsndfile-devel libsamplerate-devel
 ```
 
-**macOS:**
+**macOS** (untested):
 ```bash
 brew install cmake pkg-config libsndfile libsamplerate
 ```
 
-On CPUs other than x86-64 (such as ARM), also install OpenBLAS: `openblas` on
+You also need Go 1.21 or later. MP3 input needs libsndfile 1.1.0 or later (Ubuntu
+22.04 has 1.0.31).
+
+On CPUs other than x86-64 (such as ARM, untested), also install OpenBLAS: `openblas` on
 Arch and Homebrew, `libopenblas-dev` on Ubuntu/Debian, `openblas-devel` on Fedora.
 
 ### CTranslate2
@@ -144,10 +152,13 @@ make
 ```
 
 This builds:
-- Pinned CTranslate2 4.7.1 (`.deps/ctranslate2-4.7.1/`, symlinked as `.deps/ctranslate2-current/`)
+- Pinned oneDNN 3.10.2 and CTranslate2 4.7.1 (`.deps/ctranslate2-4.7.1/`, symlinked as `.deps/ctranslate2-current/`)
 - C++ shared library (`csrc/build/libwhisper_ct2.so`)
 - Go package (`pkg/whisper`)
-- CLI binary (`bin/whisper-ct2`)
+- CLI binary (`bin/whisper-ct2`) and benchmark tool (`bin/whisper-benchmark`)
+
+Keep the project folder where it is: the binaries and the installed library load
+CTranslate2 and onnxruntime from its `.deps/`.
 
 ### Installing System-Wide
 
@@ -253,7 +264,7 @@ huggingface-cli download Systran/faster-whisper-small --local-dir whisper-small-
 | medium | ~1.5 GB | Slow | High | https://huggingface.co/Systran/faster-whisper-medium |
 | large-v3 | ~3.1 GB | Slowest | Best | https://huggingface.co/Systran/faster-whisper-large-v3 |
 
-**Note:** Pre-converted models use `float16` precision. On CPUs without float16 support (most CPUs), CTranslate2 will automatically convert to `float32` at runtime. You'll see a warning message, but this is normal and doesn't affect transcription quality.
+**Note:** Pre-converted models use `float16` precision. CTranslate2 converts them to `float32` when loading them on a CPU, or to `int8` with `-compute-type int8`. The warning about this is normal and doesn't affect transcription quality.
 
 ### Convert Custom Models (Optional, Requires Python)
 
@@ -326,13 +337,16 @@ Output Options:
 
 Performance Options:
   -beam-size int      Beam search width, higher = more accurate but slower (default 5)
-  -compute-type string  Compute precision: int8, float16, float32, default
+  -compute-type string  Compute precision: int8, float32, default
   -threads int        CPU threads per operation, 0 = auto (default 0)
 
 Other:
   -verbose            Show progress and timing information
   -version            Print version and exit
 ```
+
+Flags go before the audio file, one file per run. VAD, word timestamps, prompts and
+the other options are available in the Go API only.
 
 ### Examples
 
@@ -390,8 +404,12 @@ result, err := model.TranscribeFile("audio.wav",
     whisper.WithTask("transcribe"),       // or "translate"
     whisper.WithBeamSize(5),              // Beam search width
     whisper.WithScores(true),             // Include confidence scores
+    whisper.WithWordTimestamps(true),     // Fill Segment.Words
+    whisper.WithVADFilter(true),          // Skip silence with Silero VAD
 )
 ```
+
+All options are documented in [options.go](pkg/whisper/options.go).
 
 ### Language Detection
 
@@ -430,7 +448,7 @@ fmt.Print(result.VTT())  // WebVTT format
 ```go
 config := whisper.ModelConfig{
     Device:       "cpu",       // currently only "cpu" is supported
-    ComputeType:  "int8",      // "int8", "float16", "float32", "default"
+    ComputeType:  "int8",      // "int8", "float32", "default"
     InterThreads: 1,           // Transcriptions that can run in parallel
     IntraThreads: 4,           // Threads used by each one (0 = auto)
 }
@@ -539,7 +557,7 @@ Transcription Info:
 
 ```bash
 # Compare different quantization levels
-./bin/whisper-benchmark --model ./whisper-base-ct2-int8 --compute-type int8 --output-json int8.json audio.wav
+./bin/whisper-benchmark --model ./whisper-base-ct2 --compute-type int8 --output-json int8.json audio.wav
 ./bin/whisper-benchmark --model ./whisper-base-ct2 --output-json default.json audio.wav
 
 # Compare beam sizes
@@ -558,26 +576,11 @@ Automated scripts are provided to benchmark go-whisper-ct2 against faster-whispe
 # Install faster-whisper
 pip install faster-whisper
 
-# Run automated comparison (builds both, runs benchmarks, compares results)
-./scripts/run-comparison.sh --model ./whisper-base-ct2 --iterations 10 audio.wav
+# Run both benchmarks and compare the results
+./scripts/run-comparison.sh --model ./whisper-base-ct2 --threads 8 --cpu-threads 8 audio.wav
 ```
 
 This will run both implementations with identical settings and display a detailed comparison.
-Example output (your numbers will differ):
-
-```
-================================================================================
-PERFORMANCE COMPARISON: go-whisper-ct2 vs faster-whisper
-================================================================================
-
-Metric               Go              Python          Difference
---------------------------------------------------------------------------------
-Mean Time            5.51s           4.47s           +23.3%
-Mean RTF             3.34x           4.11x           -18.8%
-
-Example interpretation: this run shows Go slower than Python on that host
-```
-
 See [scripts/README.md](scripts/README.md) and [BENCHMARKING.md](BENCHMARKING.md) for detailed comparison guides.
 
 ## Compute Types & Performance
@@ -587,12 +590,14 @@ See [scripts/README.md](scripts/README.md) and [BENCHMARKING.md](BENCHMARKING.md
 | Type | Size | Speed | Accuracy | Best For |
 |------|------|-------|----------|----------|
 | `int8` | Smallest | Fastest | Slightly lower | CPU inference, real-time |
-| `float16` | Medium | Fast | Full | CPU (auto-converted to float32 if unsupported) |
-| `float32` | Largest | Baseline | Full | CPU without float16 support |
+| `float32` | Largest | Baseline | Full | Reference quality |
+
+`float16` is a storage format here: models saved that way run as `float32` or `int8`
+on the CPU. Asking for `float16` explicitly fails on CPUs without support for it.
 
 ### CPU Users
 
-Most CPUs don't have native float16 support. When using float16 models, you'll see:
+When loading a float16 model without choosing a compute type, you'll see:
 ```
 [warning] The compute type inferred from the saved model is float16, but the target device
 or backend do not support efficient float16 computation. The model weights have been
@@ -601,15 +606,14 @@ automatically converted to use the float32 compute type instead.
 
 **This is normal and harmless.** The transcription works correctly. To avoid the warning:
 
-1. Use `int8` quantized models (recommended - faster too!)
-2. Convert models with `--quantization float32`
-3. Set compute type explicitly: `-compute-type float32`
+1. Use `-compute-type int8` (recommended, about twice as fast)
+2. Use `-compute-type float32`
 
 ### Recommended Setup by Use Case
 
 | Use Case | Model | Compute Type |
 |----------|-------|--------------|
-| Real-time/streaming | whisper-tiny or base | int8 |
+| Low latency | whisper-tiny or base | int8 |
 | General transcription | whisper-small | int8 |
 | High accuracy | whisper-medium or large-v3 | int8 or float32 |
 
@@ -633,7 +637,7 @@ single runs. Measure your own system with:
 
 ```bash
 ./bin/whisper-benchmark --model ./whisper-small-ct2 --compute-type int8 harvard.wav
-./scripts/run-comparison.sh --model ./whisper-small-ct2 harvard.wav
+./scripts/run-comparison.sh --model ./whisper-small-ct2 --threads 8 --cpu-threads 8 harvard.wav
 ```
 
 **Threads:** use one per physical core, with `OMP_NUM_THREADS`, `-threads` or
@@ -642,28 +646,26 @@ single runs. Measure your own system with:
 
 See [PERFORMANCE.md](PERFORMANCE.md) for detailed analysis and optimization guide.
 
-**Optimization Features (Enabled by Default):**
-1. **Silent chunk filtering** - Automatically skips silent audio (speedup depends on audio content)
-2. **Context conditioning** - Uses previous text for better accuracy
-3. **Compression ratio checks** - Detects and retries hallucinated/repetitive text
-4. **Log probability thresholds** - Identifies low-confidence segments
-5. **Temperature fallback** - Automatically retries poor quality segments
+**Quality features (enabled by default, as in faster-whisper):**
+1. **No-speech filtering** - Drops 30-second windows without speech
+2. **Context conditioning** - Uses previous text as context for the next window
+3. **Compression ratio check** - Detects repetitive text
+4. **Log probability threshold** - Detects low-confidence text
+5. **Temperature fallback** - Retries windows that fail either check
 
 **Fine-Tuning Performance:**
 
 ```go
-// Faster (more aggressive filtering, may miss some speech)
+// Faster, slightly less accurate
 result, err := model.TranscribeFile("audio.wav",
-    whisper.WithNoSpeechThreshold(0.8),        // Skip more silence
-    whisper.WithBeamSize(1),                   // Greedy decoding
-    whisper.WithCompressionRatioThreshold(2.0), // Stricter quality
+    whisper.WithBeamSize(1),                         // Greedy decoding
+    whisper.WithTemperatureFallback([]float32{0}),   // No retries
+    whisper.WithVADFilter(true),                     // Skip silence
 )
 
-// More accurate (slower, processes everything)
+// Slower, sometimes more accurate
 result, err := model.TranscribeFile("audio.wav",
-    whisper.WithNoSpeechThreshold(0.0),        // Process all chunks
-    whisper.WithBeamSize(10),                  // Wider beam search
-    whisper.WithConditionOnPreviousText(true), // Full context
+    whisper.WithBeamSize(10),                        // Wider beam search
 )
 ```
 
@@ -736,7 +738,7 @@ whisper: failed to load audio: ...
 
 ### Slow transcription
 
-1. Use `-compute-type int8`: about half the time of `float32`
+1. Use `-compute-type int8`: about 40-50% less time than `float32`
 2. Set `OMP_NUM_THREADS` to the number of physical cores
 3. Use a smaller model (tiny or base for real-time)
 4. Reduce the beam size: `-beam-size 1`
@@ -781,11 +783,14 @@ go-whisper-ct2/
 │   ├── result.go              # Result types & formatting
 │   └── errors.go              # Error handling
 ├── cmd/whisper-ct2/           # CLI application
-│   └── main.go
+├── cmd/benchmark/             # Benchmark tool
+├── scripts/                   # Comparison with faster-whisper, release packaging
 ├── Makefile                   # Build orchestration
 ├── go.mod
 ├── README.md
+├── CHANGELOG.md
 ├── DESIGN.md                  # Technical design document
+├── PERFORMANCE.md             # Measured results and tuning
 └── LICENSE
 ```
 
@@ -806,7 +811,7 @@ The mel spectrogram computation is designed to closely follow OpenAI Whisper and
 | Language | Python | Go + C++ |
 | Runtime dependency | Python + packages | No Python runtime (native C/C++ libs required) |
 | Model format | CTranslate2 | CTranslate2 (same) |
-| Transcription quality | Reference | Targets parity (verify on your audio) |
+| Transcription output | Reference | Identical in our tests (English, German, Japanese, Chinese) |
 | CPU performance | Baseline | About the same on x86-64 |
 | Silent chunk filtering | ✓ | ✓ |
 | Context conditioning | ✓ | ✓ |
@@ -816,9 +821,11 @@ The mel spectrogram computation is designed to closely follow OpenAI Whisper and
 | INT8 quantization | ✓ | ✓ |
 | Word-level timestamps | ✓ | ✓ |
 | VAD preprocessing | ✓ (Silero) | ✓ (Silero, or energy-based) |
-| Streaming transcription | ✓ | File-based only |
+| Segments while transcribing | ✓ (generator) | Returned at the end |
+| Batched decoding, GPU | ✓ | Not supported |
 
-**Summary:** Core optimization features are implemented and benchmark tooling is included to measure your exact environment. The Go implementation offers easier deployment (no Python runtime) while using the same CTranslate2 model format as faster-whisper.
+The outputs were compared at `float32` with whisper-small and large-v3 on clips of up to
+73 seconds. `int8` output can differ slightly between builds.
 
 ## Contributing
 
@@ -831,8 +838,11 @@ MIT License - see [LICENSE](LICENSE) file.
 ## Acknowledgments
 
 - [CTranslate2](https://github.com/OpenNMT/CTranslate2) - Fast inference engine
+- [oneDNN](https://github.com/uxlfoundation/oneDNN) - CPU math library
+- [Silero VAD](https://github.com/snakers4/silero-vad) - Voice activity detection model (MIT)
+- [ONNX Runtime](https://github.com/microsoft/onnxruntime) - Runs the Silero model
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper) - Reference implementation
 - [OpenAI Whisper](https://github.com/openai/whisper) - Original model
 - [PocketFFT](https://github.com/mreineck/pocketfft) - FFT implementation
-- [libsndfile](http://www.mega-nerd.com/libsndfile/) - Audio file I/O
-- [libsamplerate](http://www.mega-nerd.com/SRC/) - Sample rate conversion
+- [libsndfile](https://libsndfile.github.io/libsndfile/) - Audio file I/O
+- [libsamplerate](https://libsndfile.github.io/libsamplerate/) - Sample rate conversion

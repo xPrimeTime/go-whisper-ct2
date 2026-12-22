@@ -2,6 +2,7 @@
 csrc/build/
 csrc/.cache/
 /bin/
+/dist/
 .deps/
 
 # Tooling / caches

@@ -1,7 +1,7 @@
 # Benchmark Comparison Scripts
 
 This directory contains scripts for comparing go-whisper-ct2 performance against faster-whisper (Python).
-All numeric values shown in examples are illustrative; run the scripts on your own hardware for real comparisons.
+Numbers in the examples are illustrative. Measured results are in [PERFORMANCE.md](../PERFORMANCE.md).
 
 ## Quick Start
 
@@ -23,8 +23,11 @@ This will:
 2. Run faster-whisper Python benchmark (same settings)
 3. Compare and display results side-by-side
 
-`run-comparison.sh` also tries to make Go use the same CTranslate2 runtime
-as the selected Python interpreter, so the comparison is fair.
+Go runs with the CTranslate2 build in this project. Add `--python-ct2` to run it with
+the library from the Python package instead, which leaves only the differences
+outside CTranslate2.
+
+For a fair comparison set the thread count on both sides: `--threads 8 --cpu-threads 8`.
 
 ## Available Scripts
 
@@ -194,7 +197,7 @@ Python RTF: 3.42x (processes 3.42 seconds of audio per second)
 
 ```bash
 # Test int8 vs default
-./scripts/run-comparison.sh --model ./whisper-base-ct2-int8 audio.wav > int8-results.txt
+./scripts/run-comparison.sh --model ./whisper-base-ct2 --compute-type int8 audio.wav > int8-results.txt
 ./scripts/run-comparison.sh --model ./whisper-base-ct2 audio.wav > default-results.txt
 ```
 
@@ -247,7 +250,7 @@ If Go and Python show significantly different speeds:
 1. **Check they're using the same model**
    ```bash
    ls -la whisper-base-ct2/
-   # Both should point to same directory
+   # Pass the same directory to both
    ```
 
 2. **Check CPU usage during benchmark**
@@ -260,11 +263,11 @@ If Go and Python show significantly different speeds:
    - Same language detection (default: auto)
    - Same number of threads
 
-4. **Check CTranslate2 runtime versions**
-   - Large gaps can happen if Go uses a different CT2 shared library than Python.
-   - `run-comparison.sh` now auto-syncs Go to Python's CT2 runtime when possible.
+4. **Check the CTranslate2 build**
+   - Large gaps usually mean a different math library, such as `CT2_BACKEND=openblas`.
+   - Compare with `--python-ct2` to confirm.
 
-4. **Try more iterations**
+5. **Try more iterations**
    ```bash
    ./scripts/run-comparison.sh --model ./whisper-base-ct2 --iterations 10 audio.wav
    ```
@@ -273,7 +276,7 @@ If Go and Python show significantly different speeds:
 
 Check Python environment:
 ```bash
-python3 --version  # Should be 3.8+
+python3 --version  # Should be 3.9+
 pip list | grep faster-whisper
 ```
 

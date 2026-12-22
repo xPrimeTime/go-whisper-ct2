@@ -216,7 +216,7 @@ audio.wav,3,4.82,1.234,1.298,1.267,1.271,0.027,3.71,3.91,3.81,3.79,en,2,142
 
 ```bash
 # Compare int8 vs default quantization
-./bin/whisper-benchmark --model ./whisper-base-ct2-int8 --compute-type int8 --output-json int8.json audio.wav
+./bin/whisper-benchmark --model ./whisper-base-ct2 --compute-type int8 --output-json int8.json audio.wav
 ./bin/whisper-benchmark --model ./whisper-base-ct2 --output-json default.json audio.wav
 
 # Compare different beam sizes
