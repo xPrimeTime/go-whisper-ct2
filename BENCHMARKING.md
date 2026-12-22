@@ -439,9 +439,9 @@ Based on testing with `faster-whisper-small` on AMD Ryzen 7 5800X3D (8 cores, 16
 
 | Audio Length | Go Time | Python Time | Difference | Go RTF |
 |--------------|---------|-------------|------------|--------|
-| 18.4 seconds | 5.51s   | 4.47s       | +23.3%     | 3.34x  |
+| 18.4 seconds | 2.33s   | 2.33s       | 0%         | 7.90x  |
 
-**Configuration**: OMP_NUM_THREADS=12 for Go, cpu_threads=0 (default) for Python
+**Configuration**: whisper-small, float32, 8 threads on both sides, v1.2.1 with the default oneDNN backend
 
-**Conclusion (example run)**: Go was approximately 1.23x slower than Python in this specific setup.
+**Conclusion (example run)**: Go and Python were equally fast in this specific setup. See [PERFORMANCE.md](PERFORMANCE.md) for more models.
 Re-run this benchmark on your own hardware before drawing conclusions.
