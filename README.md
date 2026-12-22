@@ -21,8 +21,8 @@ This library targets faster-whisper-compatible transcription quality using the s
 - Voice Activity Detection: Silero v6 ONNX (default, faster-whisper-compatible)
   or a dependency-free energy/RMS fallback (`WithVADMode`)
 - Multiple output formats (text, JSON, SRT, VTT)
-- Quantization support (int8, float16, float32)
-- Concurrent transcription calls supported on a shared model (avoid calling `Close` while transcriptions are in-flight)
+- Quantization support (int8, float32; float16 models are converted at load)
+- Concurrent transcription on a shared model; `InterThreads` sets how many run in parallel (avoid calling `Close` while transcriptions are in-flight)
 - Advanced optimizations: silent chunk filtering, context conditioning, quality checks, temperature fallback
 
 ## Quick Start (100% Python-Free)
@@ -101,7 +101,9 @@ Verify the pinned build:
 ls .deps/ctranslate2-current/lib/libctranslate2.so*
 ```
 
-Note: `go-whisper-ct2` currently uses the CPU backend.
+Note: `go-whisper-ct2` currently uses the CPU backend: OpenBLAS for float32 and
+Ruy (bundled with CTranslate2) for int8. Upgrading from v1.2.0 rebuilds
+CTranslate2 once, because that version was built without int8 support.
 
 ### onnxruntime (Silero VAD)
 
@@ -113,9 +115,12 @@ the resulting library finds it via rpath. To build without it (energy VAD only):
 make build-cpp WITH_SILERO_VAD=OFF
 ```
 
-The bundled `csrc/assets/silero_vad_v6.onnx` model is resolved at runtime via the
-`WHISPER_CT2_VAD_MODEL` env var, the `WithVADModel(path)` option, or default
-locations. If it cannot be found, transcription falls back to the energy VAD.
+The `silero_vad_v6.onnx` model is taken from the first of: `WithVADModel(path)`,
+the `WHISPER_CT2_VAD_MODEL` env var, the directory of the running executable, the
+copy installed by `make install-cpp` (`<prefix>/share/whisper_ct2/`), and
+`csrc/assets/` in the source tree the library was built from. If none exists,
+transcription prints a warning and uses the less accurate energy VAD. A path you
+set yourself that fails to load is an error.
 
 ## Installation
 
@@ -210,12 +215,14 @@ wget https://huggingface.co/Systran/faster-whisper-small/resolve/main/config.jso
 wget https://huggingface.co/Systran/faster-whisper-small/resolve/main/model.bin
 wget https://huggingface.co/Systran/faster-whisper-small/resolve/main/tokenizer.json
 wget https://huggingface.co/Systran/faster-whisper-small/resolve/main/vocabulary.txt
+# large-v3 has vocabulary.json instead of vocabulary.txt
 ```
 
 #### Method 3: Browser Download (No Python)
 
 1. Visit https://huggingface.co/Systran/faster-whisper-small/tree/main
 2. Download these files: `config.json`, `model.bin`, `tokenizer.json`, `vocabulary.txt`
+   (`vocabulary.json` instead for large-v3)
 3. Place all files in a directory (e.g., `whisper-small-ct2/`)
 
 #### Method 4: Using huggingface-hub CLI (Optional, Requires Python)
@@ -248,13 +255,19 @@ pip install ctranslate2 transformers[torch]
 # Convert with int8 quantization (fastest on CPU, smallest size)
 ct2-transformers-converter --model openai/whisper-small \
     --output_dir whisper-small-ct2-int8 \
+    --copy_files tokenizer.json preprocessor_config.json \
     --quantization int8
 
 # Convert with float32 (no runtime conversion warning)
 ct2-transformers-converter --model openai/whisper-small \
     --output_dir whisper-small-ct2-fp32 \
+    --copy_files tokenizer.json preprocessor_config.json \
     --quantization float32
 ```
+
+`tokenizer.json` is required, and the converter only copies it when asked to.
+Converting is optional: `-compute-type int8` also quantizes a float16 model while
+loading it.
 
 ## CLI Usage
 
@@ -407,12 +420,24 @@ fmt.Print(result.VTT())  // WebVTT format
 config := whisper.ModelConfig{
     Device:       "cpu",       // currently only "cpu" is supported
     ComputeType:  "int8",      // "int8", "float16", "float32", "default"
-    InterThreads: 1,           // Parallel batch processing
-    IntraThreads: 4,           // Threads per operation (0 = auto)
+    InterThreads: 1,           // Transcriptions that can run in parallel
+    IntraThreads: 4,           // Threads used by each one (0 = auto)
 }
 
 model, err := whisper.LoadModel("./model", config)
 ```
+
+To transcribe several files at once, raise `InterThreads` and call the model from
+several goroutines. With `float32`, also set `IntraThreads: 1`: common OpenBLAS
+packages run only one multi-threaded operation at a time, so workers with more
+threads wait for each other. `int8` is not affected. Four jobs of 18s audio with
+tiny.en on a 16-thread CPU:
+
+| Compute type | IntraThreads | InterThreads 1 | InterThreads 4 |
+|--------------|--------------|----------------|----------------|
+| int8 | 2 | 2.49s | 0.97s |
+| float32 | 2 | 4.76s | 4.27s |
+| float32 | 1 | 7.86s | 2.17s |
 
 ### Raw PCM Audio
 
@@ -687,7 +712,8 @@ make deps-ct2
 # Then rebuild the project
 make clean && make
 
-# If needed, confirm the pinned config path exists
+# "CMakeCache.txt directory is different" after moving the project folder has the
+# same fix. If needed, confirm the pinned config path exists
 ls .deps/ctranslate2-current/lib/cmake/ctranslate2/ctranslate2Config.cmake
 ```
 
@@ -698,7 +724,8 @@ whisper: failed to load model: ...
 ```
 
 **Check:**
-1. Model directory contains `model.bin` and `config.json`
+1. Model directory contains `model.bin`, `config.json`, `tokenizer.json` and
+   `vocabulary.json` or `vocabulary.txt`
 2. Path is correct (use absolute path if unsure)
 3. Model was converted for CTranslate2 (not raw PyTorch)
 
@@ -760,9 +787,12 @@ go-whisper-ct2/
 │   │   └── whisper_ct2.h      # Public C API
 │   ├── src/
 │   │   ├── whisper_ct2.cpp    # Main implementation
+│   │   ├── tokenizer.*        # Byte-level BPE tokenizer
+│   │   ├── vad_silero.*       # Silero voice activity detection
 │   │   ├── audio_processor.*  # Audio loading & preprocessing
 │   │   ├── mel_filters.*      # Mel spectrogram filterbank
 │   │   └── stft.*             # Short-time Fourier transform
+│   ├── assets/                # Silero VAD model
 │   ├── third_party/
 │   │   └── pocketfft/         # FFT library (header-only)
 │   └── CMakeLists.txt
@@ -807,9 +837,9 @@ The mel spectrogram computation is designed to closely follow OpenAI Whisper and
 | Compression ratio checks | ✓ | ✓ |
 | Log probability thresholds | ✓ | ✓ |
 | Temperature fallback | ✓ | ✓ |
-| INT8 quantization | ✓ | Limited (backend dependent) |
-| Word-level timestamps | ✓ | Planned |
-| VAD preprocessing | ✓ (Silero) | ✓ (energy-based) |
+| INT8 quantization | ✓ | ✓ |
+| Word-level timestamps | ✓ | ✓ |
+| VAD preprocessing | ✓ (Silero) | ✓ (Silero, or energy-based) |
 | Streaming transcription | ✓ | File-based only |
 
 **Summary:** Core optimization features are implemented and benchmark tooling is included to measure your exact environment. The Go implementation offers easier deployment (no Python runtime) while using the same CTranslate2 model format as faster-whisper.

@@ -22,10 +22,9 @@ This document contains historical measurements from one reference system and sho
 - No-speech detection ✓
 - Result selection ✓
 
-⚠️ **INT8 Quantization** may not be available depending on how CTranslate2 is built
-- C++ CTranslate2 built with OpenBLAS backend
-- INT8 requires Intel MKL or oneDNN backend
-- Python CTranslate2 has INT8 support (different build)
+✅ **INT8 Quantization** works with the default build since v1.2.1 (Ruy backend)
+- whisper-small, 18.4s audio, 8 threads: about 2.0s with int8, 2.7s with float32
+- v1.2.0 and earlier used OpenBLAS only, which cannot run int8
 
 ## Performance Breakdown
 
@@ -86,34 +85,14 @@ Core parameters were aligned with faster-whisper in this reference build:
 
 ## Further Optimization Options
 
-### Option 1: Enable INT8 Quantization (2x speedup potential)
+### Option 1: Use INT8 Quantization
 
-**Requirements:**
-- Rebuild CTranslate2 with Intel MKL or oneDNN backend
-- Not straightforward on non-Intel CPUs
-
-**Steps** (Intel CPUs only):
 ```bash
-# 1. Install Intel MKL
-wget https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB
-sudo apt-key add GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB
-sudo sh -c 'echo deb https://apt.repos.intel.com/oneapi all main > /etc/apt/sources.list.d/oneAPI.list'
-sudo apt update
-sudo apt install intel-oneapi-mkl-devel
-
-# 2. Rebuild CTranslate2 with MKL
-git clone https://github.com/OpenNMT/CTranslate2.git
-cd CTranslate2
-mkdir build && cd build
-cmake .. -DWITH_MKL=ON -DCMAKE_BUILD_TYPE=Release
-make -j$(nproc)
-sudo make install
-
-# 3. Use INT8
-./bin/whisper-ct2 --model ./whisper-small-ct2 --compute-type int8_float32 audio.wav
+./bin/whisper-ct2 --model ./whisper-small-ct2 --compute-type int8 audio.wav
 ```
 
-**Expected**: ~2.5-3.0s transcription time (vs current 5.5s)
+The model is quantized while loading; no conversion is needed. See the README for
+running several transcriptions in parallel.
 
 ### Option 2: Experimental GEMM Optimization
 
@@ -135,16 +114,7 @@ Alternative: FFmpeg (like Python) (~200ms)
 
 ### Option 4: Pre-convert Model to INT8
 
-If you rebuild CTranslate2 with MKL support, you can pre-convert the model:
-
-```python
-from faster_whisper import WhisperModel
-
-# Load and convert
-model = WhisperModel("guillaumekln/faster-whisper-small", device="cpu", compute_type="int8")
-
-# Model is now stored as INT8 for reuse
-```
+Saves disk space and load time. See "Convert Custom Models" in the README.
 
 ## Recommendations
 
@@ -159,11 +129,9 @@ export OMP_NUM_THREADS=12  # Adjust for your CPU
 
 ### For Maximum Performance (Advanced)
 
-1. Rebuild CTranslate2 with Intel MKL backend
-2. Use INT8 quantization
-3. Optimize audio loading with FFmpeg
-
-**Potential result**: ~2.5-3.0s for 18.4s audio (RTF: 6-7x), depending on backend and hardware
+1. Use `--compute-type int8`
+2. Tune `OMP_NUM_THREADS`
+3. On Intel CPUs, try a CTranslate2 build with MKL for faster float32
 
 ### For Current Setup (Recommended)
 

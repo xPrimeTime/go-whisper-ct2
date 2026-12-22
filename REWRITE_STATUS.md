@@ -1,5 +1,9 @@
 # go-whisper-ct2 Rewrite Status
 
+> **Historical (June 2026).** Several statements below were wrong or are out of
+> date, including that int8 is unavailable and that language detection reuses the
+> encoder output in v1.2.0. Both work since v1.2.1; see `CHANGELOG.md`.
+
 This document tracks the current state of the Go/C++ rewrite against
 `faster-whisper` 1.2.1 from `/home/primo/Projects/faster-whisper-1.2.1`.
 It is intended as a working checklist for finishing correctness, parity, and

@@ -501,11 +501,13 @@ pip install ctranslate2 transformers[torch]
 # Convert with float32 (highest quality)
 ct2-transformers-converter --model openai/whisper-base \
     --output_dir whisper-base-ct2 \
+    --copy_files tokenizer.json preprocessor_config.json \
     --quantization float32
 
 # Convert with int8 quantization (faster, smaller)
 ct2-transformers-converter --model openai/whisper-base \
     --output_dir whisper-base-ct2-int8 \
+    --copy_files tokenizer.json preprocessor_config.json \
     --quantization int8
 
 # Available models:
@@ -516,11 +518,11 @@ ct2-transformers-converter --model openai/whisper-base \
 
 ### Threading
 
-- **inter_threads**: Batch parallelization (default: 1)
-- **intra_threads**: Operations within a batch (default: 0 = auto, uses all cores)
+- **inter_threads**: Number of transcriptions that can run in parallel (default: 1)
+- **intra_threads**: Threads used by each of them (default: 0 = auto)
 
 For single-file transcription, `intra_threads=0` is optimal.
-For batch processing, increase `inter_threads`.
+To transcribe several files at once, increase `inter_threads`.
 
 ### Quantization
 

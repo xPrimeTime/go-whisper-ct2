@@ -17,7 +17,7 @@ make lint           # Run golangci-lint
 sudo make install-cpp  # Install C++ library system-wide
 ```
 
-The build requires CTranslate2 to be installed system-wide. See README.md for installation instructions.
+The build fetches and compiles a pinned CTranslate2 (OpenBLAS + Ruy for int8) and onnxruntime into `.deps/`. After moving the project folder, run `make clean` first.
 
 ## Architecture
 
@@ -26,6 +26,7 @@ This is a Go binding to CTranslate2 for Whisper speech-to-text inference without
 **Three-layer architecture:**
 1. **C++ library** (`csrc/`) - Audio processing and CTranslate2 wrapper
    - `libwhisper_ct2.so` exposes a C API for Go cgo bindings
+   - Byte-level BPE tokenizer; must stay immutable after loading, it is shared between concurrent calls without a lock
    - Audio pipeline: libsndfile (load) -> libsamplerate (resample to 16kHz) -> PocketFFT (STFT) -> mel spectrogram
    - Mel computation matches faster-whisper exactly (n_fft=400, hop=160, 80/128 mel bins)
 
@@ -54,6 +55,11 @@ The Go package links against the C++ library via cgo. Build flags are set in `pk
 
 When running without system-wide installation, set `LD_LIBRARY_PATH` to include `csrc/build`.
 
+Rules the Go layer must keep:
+- Never store Go pointers in a C struct passed to C; copy to C memory (`cArray`).
+- `runtime.KeepAlive(m)` after every call using `m.handle`, or the finalizer can free it mid-call.
+- Call C through `checkCall`: error messages are thread-local.
+
 ## Error Handling
 
 The C layer uses dual error reporting:
@@ -64,12 +70,18 @@ Go wraps these into typed sentinel errors (e.g., `ErrModelNotFound`, `ErrAudioLo
 
 ## Testing
 
-Tests require a CTranslate2 Whisper model. The test expects `testdata/jfk.wav` as a test fixture.
+Tests need files that are not in git, and skip without them:
+- `models/whisper-small-ct2` (or `WHISPER_TEST_MODEL`): multilingual model
+- `models/whisper-tiny.en-ct2` (or `WHISPER_TEST_MODEL_EN`): English-only model
+- `harvard.wav` in the repo root (or `WHISPER_TEST_AUDIO`)
+- `ffmpeg`, and `.venv-bench` (or `WHISPER_TEST_PYTHON`) with `faster-whisper` for parity tests
+
+A run that skips tests has not checked much: look for `SKIP` in the output.
 
 Run a single Go test:
 ```bash
 CGO_CFLAGS="-I$(pwd)/csrc/include" \
 CGO_LDFLAGS="-L$(pwd)/csrc/build -lwhisper_ct2" \
 LD_LIBRARY_PATH=$(pwd)/csrc/build \
-go test -v -run TestTranscribeFile ./pkg/whisper/
+go test -v -run TestTranscribeHarvard ./pkg/whisper/
 ```
