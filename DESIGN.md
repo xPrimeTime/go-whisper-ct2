@@ -23,7 +23,8 @@ oneDNN (x86-64) or OpenBLAS + Ruy
 | File | Role |
 |------|------|
 | `csrc/src/whisper_ct2.cpp` | C API, option validation, decoding loop, word timestamps, energy VAD |
-| `csrc/src/audio_processor.cpp` | Audio loading (libsndfile), resampling (libsamplerate), log-mel features |
+| `csrc/src/audio_processor.cpp` | Audio loading (libsndfile), log-mel features |
+| `csrc/src/resampler.cpp` | Resampling to 16 kHz, same filter design as FFmpeg's default |
 | `csrc/src/stft.cpp`, `mel_filters.cpp` | STFT (PocketFFT) and Slaney mel filterbank |
 | `csrc/src/tokenizer.cpp` | Byte-level BPE from `tokenizer.json`, word splitting |
 | `csrc/src/vad_silero.cpp` | Silero VAD v6 through ONNX Runtime |
@@ -91,8 +92,8 @@ and compare text and timestamps. `regression_test.go` has one test per fixed bug
 
 ## Known differences from faster-whisper
 
-- Audio is decoded with libsndfile and libsamplerate instead of FFmpeg. Features differ
-  slightly for resampled files. FFmpeg-only formats such as AAC/M4A are not supported.
+- Audio is decoded with libsndfile instead of FFmpeg, so formats such as AAC/M4A are not
+  supported. Features of resampled files differ very slightly.
 - Not implemented: GPU, batched decoding, `clip_timestamps`,
   `hallucination_silence_threshold`, per-segment language detection, and results while
   transcribing.

@@ -23,7 +23,6 @@ find_package(OpenMP)
 # Find audio libraries via pkg-config
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SNDFILE REQUIRED IMPORTED_TARGET sndfile)
-pkg_check_modules(SAMPLERATE REQUIRED IMPORTED_TARGET samplerate)
 
 # PocketFFT (header-only)
 add_library(pocketfft INTERFACE)
@@ -51,6 +50,7 @@ set(WHISPER_CT2_SOURCES
     src/whisper_ct2.cpp
     src/tokenizer.cpp
     src/audio_processor.cpp
+    src/resampler.cpp
     src/stft.cpp
     src/mel_filters.cpp
 )
@@ -95,7 +95,6 @@ target_link_libraries(whisper_ct2
     PRIVATE
         pocketfft
         PkgConfig::SNDFILE
-        PkgConfig::SAMPLERATE
         z
 )
 

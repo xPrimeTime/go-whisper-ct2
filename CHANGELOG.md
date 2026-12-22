@@ -42,6 +42,9 @@ Results:
 - A missing model returns `ErrModelNotFound` instead of `ErrModelLoadFailed`.
 - C API: `whisper_segment_t.text` keeps its leading space, as in faster-whisper. Go's
   `Segment.Text` is still trimmed.
+- Audio files are resampled with a new filter instead of libsamplerate: about 50 times
+  faster (8ms instead of 420ms for 18s at 44.1 kHz) and closer to faster-whisper's
+  samples. libsamplerate is no longer needed.
 - `scripts/run-comparison.sh` benchmarks the project's own CTranslate2 build. Use
   `--python-ct2` for the previous behavior.
 - `make` picks the ONNX Runtime package for the platform (ARM and macOS are untested).

@@ -178,8 +178,8 @@ func TestFeatureExtractionHarvardStaysWithinDecodeTolerance(t *testing.T) {
 	meanAbsDiff := sumAbsDiff / float64(len(goValues))
 
 	// This fixture exercises file decode + stereo downmix + resample parity, not just mel math.
-	const maxAbsTolerance = 0.25
-	const meanAbsTolerance = 0.001
+	const maxAbsTolerance = 0.03
+	const meanAbsTolerance = 0.0003
 	if maxAbsDiff > maxAbsTolerance || meanAbsDiff > meanAbsTolerance {
 		t.Fatalf(
 			"harvard decode tolerance mismatch: max_abs=%.8f mean_abs=%.8f shape=%dx%d tolerances=(%.8f, %.8f)",
@@ -199,6 +199,34 @@ func TestFeatureExtractionHarvardStaysWithinDecodeTolerance(t *testing.T) {
 		goRows,
 		goCols,
 	)
+}
+
+// Files at other sample rates must give nearly the same features as faster-whisper.
+func TestResamplingMatchesFasterWhisper(t *testing.T) {
+	_, audioPath := requireTestAssets(t)
+	pythonPath := requirePythonBench(t)
+	for _, rate := range []string{"8000", "22050", "48000", "96000"} {
+		path := filepath.Join(t.TempDir(), rate+".wav")
+		if out, err := exec.Command("ffmpeg", "-y", "-loglevel", "error", "-i", audioPath,
+			"-ar", rate, path).CombinedOutput(); err != nil {
+			t.Skipf("ffmpeg could not resample: %v\n%s", err, out)
+		}
+		_, goCols, goValues := loadGoMelFromFile(t, path, 80)
+		_, pyCols, pyValues := loadPythonMelFromFile(t, pythonPath, path, 80)
+		if goCols != pyCols {
+			t.Errorf("%s Hz: %d frames, want %d", rate, goCols, pyCols)
+			continue
+		}
+		var worst, sum float64
+		for i := range goValues {
+			diff := math.Abs(float64(goValues[i] - pyValues[i]))
+			worst = math.Max(worst, diff)
+			sum += diff
+		}
+		if mean := sum / float64(len(goValues)); !(worst <= 0.03 && mean <= 0.0003) { // also catches NaN
+			t.Errorf("%s Hz: max difference %.4f, mean %.6f", rate, worst, mean)
+		}
+	}
 }
 
 func TestFeatureExtractionMatchesFasterWhisperSilence(t *testing.T) {

@@ -12,6 +12,7 @@ class AudioProcessor {
 public:
     // Whisper audio parameters
     static constexpr int SAMPLE_RATE = 16000;
+    static constexpr int MAX_SAMPLE_RATE = 768000;  // of input files
     static constexpr int N_FFT = 400;
     static constexpr int HOP_LENGTH = 160;
     static constexpr int CHUNK_LENGTH = 30;  // seconds

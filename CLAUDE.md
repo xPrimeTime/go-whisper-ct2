@@ -27,7 +27,7 @@ This is a Go binding to CTranslate2 for Whisper speech-to-text inference without
 1. **C++ library** (`csrc/`) - Audio processing and CTranslate2 wrapper
    - `libwhisper_ct2.so` exposes a C API for Go cgo bindings
    - Byte-level BPE tokenizer; must stay immutable after loading, it is shared between concurrent calls without a lock
-   - Audio pipeline: libsndfile (load) -> libsamplerate (resample to 16kHz) -> PocketFFT (STFT) -> mel spectrogram
+   - Audio pipeline: libsndfile (load) -> windowed-sinc resampler (16kHz, same filter design as FFmpeg's default) -> PocketFFT (STFT) -> mel spectrogram
    - Mel computation matches faster-whisper exactly (n_fft=400, hop=160, 80/128 mel bins)
 
 2. **Go package** (`pkg/whisper/`) - High-level Go API

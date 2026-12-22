@@ -1,9 +1,9 @@
 #include "audio_processor.h"
 #include "stft.h"
 #include "mel_filters.h"
+#include "resampler.h"
 
 #include <sndfile.h>
-#include <samplerate.h>
 
 #include <cmath>
 #include <stdexcept>
@@ -49,31 +49,14 @@ std::vector<float> AudioProcessor::load_audio(const std::string& path) {
         }
     }
 
-    // Resample to 16kHz if needed
-    if (orig_sample_rate != SAMPLE_RATE) {
-        double ratio = static_cast<double>(SAMPLE_RATE) / orig_sample_rate;
-        sf_count_t output_frames = static_cast<sf_count_t>(std::ceil(total_frames * ratio));
-
-        std::vector<float> resampled(output_frames);
-
-        SRC_DATA src_data;
-        src_data.data_in = mono_audio.data();
-        src_data.input_frames = total_frames;
-        src_data.data_out = resampled.data();
-        src_data.output_frames = output_frames;
-        src_data.src_ratio = ratio;
-
-        // Use high-quality sinc interpolation
-        int error = src_simple(&src_data, SRC_SINC_BEST_QUALITY, 1);
-        if (error) {
-            throw std::runtime_error("Resampling failed: " + std::string(src_strerror(error)));
-        }
-
-        resampled.resize(src_data.output_frames_gen);
-        return resampled;
+    if (orig_sample_rate == SAMPLE_RATE) {
+        return mono_audio;
     }
-
-    return mono_audio;
+    // The filter table grows with the rate; no real recording is above this.
+    if (orig_sample_rate > MAX_SAMPLE_RATE) {
+        throw std::runtime_error("Unsupported sample rate: " + std::to_string(orig_sample_rate));
+    }
+    return resample(mono_audio, orig_sample_rate, SAMPLE_RATE);
 }
 
 std::vector<std::vector<float>> AudioProcessor::compute_mel_spectrogram(

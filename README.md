@@ -72,23 +72,23 @@ export OMP_NUM_THREADS=8  # Number of physical CPU cores
 
 **Arch Linux:**
 ```bash
-sudo pacman -S cmake base-devel pkgconf libsndfile libsamplerate
+sudo pacman -S cmake base-devel pkgconf libsndfile
 ```
 
 **Ubuntu/Debian:**
 ```bash
 sudo apt install cmake build-essential pkg-config \
-    libsndfile1-dev libsamplerate0-dev
+    libsndfile1-dev
 ```
 
 **Fedora:**
 ```bash
-sudo dnf install cmake gcc-c++ pkg-config libsndfile-devel libsamplerate-devel
+sudo dnf install cmake gcc-c++ pkg-config libsndfile-devel
 ```
 
 **macOS** (untested):
 ```bash
-brew install cmake pkg-config libsndfile libsamplerate
+brew install cmake pkg-config libsndfile
 ```
 
 You also need Go 1.21 or later. MP3 input needs libsndfile 1.1.0 or later (Ubuntu
@@ -193,7 +193,7 @@ go get github.com/xPrimeTime/go-whisper-ct2/pkg/whisper
 ```
 
 **What users need installed:**
-1. **System libraries**: libsndfile, libsamplerate (and openblas with `CT2_BACKEND=openblas`)
+1. **System libraries**: libsndfile (and openblas with `CT2_BACKEND=openblas`)
 2. **This package's pinned CTranslate2 build**: built via `make deps-ct2` (or `make`)
 3. **This package's C++ library**: libwhisper_ct2.so (built via `make build-cpp`)
 
@@ -769,6 +769,7 @@ go-whisper-ct2/
 │   │   ├── tokenizer.*        # Byte-level BPE tokenizer
 │   │   ├── vad_silero.*       # Silero voice activity detection
 │   │   ├── audio_processor.*  # Audio loading & preprocessing
+│   │   ├── resampler.*        # Sample rate conversion
 │   │   ├── mel_filters.*      # Mel spectrogram filterbank
 │   │   └── stft.*             # Short-time Fourier transform
 │   ├── assets/                # Silero VAD model
@@ -796,7 +797,7 @@ go-whisper-ct2/
 
 ## How It Works
 
-1. **Audio Loading**: libsndfile loads audio files, libsamplerate resamples to 16kHz
+1. **Audio Loading**: libsndfile loads audio files; a windowed-sinc filter resamples to 16kHz
 2. **Preprocessing**: STFT computed with PocketFFT, converted to log mel spectrogram
 3. **Inference**: CTranslate2 runs the Whisper encoder-decoder model
 4. **Decoding**: Beam search generates text tokens with timestamps
@@ -845,4 +846,3 @@ MIT License - see [LICENSE](LICENSE) file.
 - [OpenAI Whisper](https://github.com/openai/whisper) - Original model
 - [PocketFFT](https://github.com/mreineck/pocketfft) - FFT implementation
 - [libsndfile](https://libsndfile.github.io/libsndfile/) - Audio file I/O
-- [libsamplerate](https://libsndfile.github.io/libsamplerate/) - Sample rate conversion
