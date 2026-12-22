@@ -1,7 +1,7 @@
 # Build directories
 csrc/build/
 csrc/.cache/
-bin/
+/bin/
 .deps/
 
 # Tooling / caches
@@ -31,8 +31,9 @@ go.work.sum
 Thumbs.db
 
 # Models (large files)
-models/
-*-ct2/
+# Anchored to the repo root: an unanchored *-ct2/ also hides cmd/whisper-ct2/.
+/models/
+/*-ct2/
 *.bin
 *.safetensors
 
