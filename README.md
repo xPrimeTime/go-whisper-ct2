@@ -4,6 +4,8 @@ Go bindings to [CTranslate2](https://github.com/OpenNMT/CTranslate2) for high-qu
 
 This library targets faster-whisper-compatible transcription quality using the same CTranslate2 inference engine and model format, accessed from Go/C++ instead of Python. On x86-64 CPUs it runs at about the same speed as faster-whisper.
 
+**Status:** complete for CPU transcription as of v1.2.1. No new features are planned for now; bug reports are welcome.
+
 ## Features
 
 - High-quality Whisper transcription via CTranslate2

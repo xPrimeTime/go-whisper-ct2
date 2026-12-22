@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+**Status:** finished for now, as of v1.2.1 (December 2026). Fix bugs; do not start new features unasked.
+
 ## Build Commands
 
 ```bash
@@ -10,7 +12,6 @@ make build-cpp      # Build C++ library only
 make build-go       # Build Go package only
 make build-cli      # Build CLI binary
 make test           # Run Go tests
-make test-cpp       # Run C++ tests
 make clean          # Remove build artifacts
 make fmt            # Format Go code
 make lint           # Run golangci-lint
@@ -40,7 +41,8 @@ This is a Go binding to CTranslate2 for Whisper speech-to-text inference without
 **Key files:**
 - `csrc/include/whisper_ct2.h` - Public C API header
 - `csrc/src/whisper_ct2.cpp` - C API implementation calling CTranslate2
-- `csrc/src/audio_processor.cpp` - Audio loading and mel spectrogram generation
+- `csrc/src/audio_processor.cpp`, `resampler.cpp` - Audio loading, resampling, mel spectrogram
+- `csrc/src/tokenizer.cpp`, `vad_silero.cpp` - Tokenizer and Silero VAD
 - `pkg/whisper/whisper.go` - cgo bindings and version functions
 - `pkg/whisper/model.go` - Model loading and lifecycle
 - `pkg/whisper/transcribe.go` - Transcription and language detection
@@ -50,10 +52,10 @@ This is a Go binding to CTranslate2 for Whisper speech-to-text inference without
 The Go package links against the C++ library via cgo. Build flags are set in `pkg/whisper/whisper.go`:
 ```go
 #cgo CFLAGS: -I${SRCDIR}/../../csrc/include
-#cgo LDFLAGS: -L${SRCDIR}/../../csrc/build -lwhisper_ct2 -lstdc++ -lm
+#cgo LDFLAGS: -L${SRCDIR}/../../csrc/build -lwhisper_ct2 -lstdc++ -lm  # plus rpaths to csrc/build and .deps
 ```
 
-When running without system-wide installation, set `LD_LIBRARY_PATH` to include `csrc/build`.
+The rpaths let binaries built in this folder run without `LD_LIBRARY_PATH`.
 
 Rules the Go layer must keep:
 - Never store Go pointers in a C struct passed to C; copy to C memory (`cArray`).
@@ -76,7 +78,7 @@ Tests need files that are not in git, and skip without them:
 - `harvard.wav` in the repo root (or `WHISPER_TEST_AUDIO`)
 - `ffmpeg`, and `.venv-bench` (or `WHISPER_TEST_PYTHON`) with `faster-whisper` for parity tests
 
-A run that skips tests has not checked much: look for `SKIP` in the output.
+A run that skips tests has not checked much: look for `SKIP` in the output. (`TestHelperProfile` always skips; other tests launch it.) There are no C++ tests: `make test-cpp` and `WITH_TESTS` are leftovers.
 
 Run a single Go test:
 ```bash
@@ -85,3 +87,14 @@ CGO_LDFLAGS="-L$(pwd)/csrc/build -lwhisper_ct2" \
 LD_LIBRARY_PATH=$(pwd)/csrc/build \
 go test -v -run TestTranscribeHarvard ./pkg/whisper/
 ```
+
+## Performance
+
+Measure with `scripts/run-comparison.sh` on audio files, on an idle machine, one program at a time. Benchmarks that pass samples in memory miss file loading, which once took longer than transcribing. Results go in `PERFORMANCE.md`.
+
+## Releasing
+
+1. Set the version in `csrc/CMakeLists.txt` and in `VERSION` in `csrc/src/whisper_ct2.cpp`, and date the `CHANGELOG.md` entry.
+2. Run all tests and check that none are skipped.
+3. Run `scripts/package-release.sh` on Debian 12, from a clone in a neutral folder such as `/build`: the archive needs the glibc it was built with, and compiled files contain the folder's path.
+4. Run the archive on a system without the libraries, then push, tag, and attach the archive and its `.sha256` to the GitHub release.
