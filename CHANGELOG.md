@@ -34,8 +34,9 @@ Results:
 ### Changed
 
 - CTranslate2 now uses oneDNN on x86-64 instead of OpenBLAS, as faster-whisper does.
-  Speed is about the same as faster-whisper, for float32 and int8. OpenBLAS no longer
-  needs to be installed there. `make` rebuilds CTranslate2 once; other CPUs, and
+  Transcribing a file now takes about as long as with faster-whisper: 1.11s against
+  1.19s for 18s of audio with whisper-small and int8. OpenBLAS no longer needs to be
+  installed there. `make` rebuilds CTranslate2 once; other CPUs, and
   `make CT2_BACKEND=openblas`, use OpenBLAS with Ruy for int8.
 - Unsupported devices, unknown compute types, languages or tasks, and out-of-range
   options return `ErrInvalidArgument` instead of being ignored.

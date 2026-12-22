@@ -1,30 +1,32 @@
 # Performance Guide
 
 Transcription time is spent almost entirely in CTranslate2 and its math library, so
-the model, compute type, backend and thread count decide the speed. The Go and cgo
-layers add no measurable overhead.
+the model, compute type, backend and thread count decide the speed.
 
 ## Results
 
-18.4s of English (`harvard.wav`) on an AMD Ryzen 7 5800X3D (8 cores, 16 threads), 8
-threads, beam size 5, language set. "openblas" is `CT2_BACKEND=openblas`. December 2026,
+Transcribing `harvard.wav` (18.4s of English, 44.1 kHz stereo) on an AMD Ryzen 7 5800X3D
+(8 cores, 16 threads), 8 threads, beam size 5, language set. December 2026: v1.2.1,
 CTranslate2 4.7.1, oneDNN 3.10.2, faster-whisper 1.2.1.
 
-| Model | Compute type | openblas | onednn (default) | faster-whisper |
-|-------|--------------|----------|------------------|----------------|
-| tiny.en | int8 | 0.34s | 0.19s | 0.18s |
-| tiny.en | float32 | 0.51s | 0.30s | 0.30s |
-| small | int8 | 1.94s | 1.12s | 1.11s |
-| small | float32 | 2.78s | 2.33s | 2.33s |
-| large-v3 | int8 | 9.7s | 6.1s | 5.6s |
-| large-v3 | float32 | 14.9s | 12.1s | 11.9s |
+| Model | Compute type | go-whisper-ct2 | faster-whisper |
+|-------|--------------|----------------|----------------|
+| tiny.en | int8 | 0.20s | 0.25s |
+| tiny.en | float32 | 0.31s | 0.36s |
+| small | int8 | 1.11s | 1.19s |
+| small | float32 | 2.29s | 2.35s |
+| large-v3 | int8 | 5.98s | 6.00s |
+| large-v3 | float32 | 12.1s | 11.8s |
 
-Medians of 4 to 6 runs, alternating between builds; large-v3 is one run after a warm-up.
-Times exclude model loading and audio decoding. Your numbers will differ.
+Medians of 2 to 7 runs from `scripts/run-comparison.sh`. Times include reading the audio
+file, but not loading the model. Your numbers will differ.
+
+`CT2_BACKEND=openblas` is slower on this CPU: about 1.2 times the time for whisper-small
+with float32, and 1.7 times with int8.
 
 ## Threads
 
-whisper-small, int8, onednn, same clip:
+whisper-small, int8, same clip, without reading the file:
 
 | Threads | Time |
 |---------|------|

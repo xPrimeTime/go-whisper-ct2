@@ -76,10 +76,12 @@ Transcribe, with the number of physical CPU cores as -threads:
 Run ./whisper-ct2 -help for all options. To use the Go library, build from source.
 
 License: MIT (LICENSE). The bundled libraries in lib/ have their own licenses, in
-licenses/. They are unmodified apart from their search path, and can be replaced.
+licenses/. Only their debug symbols and search paths were changed, and they can be
+replaced.
 EOF
 
-if grep -rlaE '/home/[a-z]|/Users/|/root/' "$DEST" | grep -v '/licenses/'; then
+# onnxruntime is a prebuilt download and contains paths of Microsoft's build.
+if grep -rlaE '/home/[a-z]|/Users/|/root/' "$DEST" | grep -vE '/licenses/|/libonnxruntime'; then
     echo "Error: the files above contain a personal path; build in a neutral directory"
     exit 1
 fi

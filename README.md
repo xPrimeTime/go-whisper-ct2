@@ -619,21 +619,21 @@ automatically converted to use the float32 compute type instead.
 
 ### Performance Benchmarks
 
-With the default oneDNN backend, speed is about the same as faster-whisper, because
-both spend their time in the same CTranslate2 and oneDNN code. Transcribing 18.4s of
+With the default oneDNN backend, speed is about the same as faster-whisper: both spend
+most of their time in the same CTranslate2 and oneDNN code. Transcribing 18.4s of
 English on an AMD Ryzen 7 5800X3D (8 cores) with 8 threads:
 
 | Model | Compute type | go-whisper-ct2 | faster-whisper |
 |-------|--------------|----------------|----------------|
-| tiny.en | int8 | 0.19s | 0.18s |
-| tiny.en | float32 | 0.30s | 0.30s |
-| small | int8 | 1.12s | 1.11s |
-| small | float32 | 2.33s | 2.33s |
-| large-v3 | int8 | 6.1s | 5.6s |
-| large-v3 | float32 | 12.1s | 11.9s |
+| tiny.en | int8 | 0.20s | 0.25s |
+| tiny.en | float32 | 0.31s | 0.36s |
+| small | int8 | 1.11s | 1.19s |
+| small | float32 | 2.29s | 2.35s |
+| large-v3 | int8 | 5.98s | 6.00s |
+| large-v3 | float32 | 12.1s | 11.8s |
 
-Times exclude loading the model and decoding the audio file. The large-v3 rows are
-single runs. Measure your own system with:
+Medians of 2 to 7 runs. Times include reading the audio file, but not loading the
+model. Measure your own system with:
 
 ```bash
 ./bin/whisper-benchmark --model ./whisper-small-ct2 --compute-type int8 harvard.wav
