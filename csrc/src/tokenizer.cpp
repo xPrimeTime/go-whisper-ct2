@@ -164,7 +164,14 @@ ByteLevelBPETokenizer ByteLevelBPETokenizer::load(
 
   const auto& merges = json.at("model").at("merges");
   for (size_t i = 0; i < merges.size(); ++i) {
-    const std::string merge = merges.at(i).get<std::string>();
+    // Older files store "a b", newer ones ["a", "b"].
+    const auto& entry = merges.at(i);
+    if (entry.is_array()) {
+      tokenizer._merge_ranks.emplace(
+        std::make_pair(entry.at(0).get<std::string>(), entry.at(1).get<std::string>()), i);
+      continue;
+    }
+    const std::string merge = entry.get<std::string>();
     const size_t split = merge.find(' ');
     if (split == std::string::npos) {
       continue;
@@ -340,11 +347,6 @@ next_piece:
 std::vector<size_t> ByteLevelBPETokenizer::encode_piece(const std::string& piece) const {
   const std::string mapped = map_bytes_to_unicode(piece);
 
-  auto cached = _piece_cache.find(mapped);
-  if (cached != _piece_cache.end()) {
-    return cached->second;
-  }
-
   std::vector<size_t> ids;
   const auto symbols = bpe(mapped);
   ids.reserve(symbols.size());
@@ -352,7 +354,6 @@ std::vector<size_t> ByteLevelBPETokenizer::encode_piece(const std::string& piece
     ids.push_back(_vocabulary->to_id(symbol, false));
   }
 
-  _piece_cache.emplace(mapped, ids);
   return ids;
 }
 

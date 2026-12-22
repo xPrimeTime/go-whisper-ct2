@@ -8,6 +8,7 @@ import "C"
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unsafe"
@@ -45,9 +46,12 @@ func (m *Model) TranscribeFile(path string, opts ...Option) (*Result, error) {
 	defer freeCOptions(&cOpts)
 
 	var cResult C.whisper_result_t
-	errCode := C.whisper_transcribe_file(m.handle, cPath, &cOpts, &cResult)
-	if errCode != C.WHISPER_OK {
-		return nil, errorFromCode(errCode)
+	err := checkCall(func() C.whisper_error_t {
+		return C.whisper_transcribe_file(m.handle, cPath, &cOpts, &cResult)
+	})
+	runtime.KeepAlive(m)
+	if err != nil {
+		return nil, err
 	}
 	defer C.whisper_result_free(&cResult)
 
@@ -80,15 +84,18 @@ func (m *Model) TranscribePCM(samples []float32, opts ...Option) (*Result, error
 	defer freeCOptions(&cOpts)
 
 	var cResult C.whisper_result_t
-	errCode := C.whisper_transcribe_pcm(
-		m.handle,
-		(*C.float)(unsafe.Pointer(&samples[0])),
-		C.size_t(len(samples)),
-		&cOpts,
-		&cResult,
-	)
-	if errCode != C.WHISPER_OK {
-		return nil, errorFromCode(errCode)
+	err := checkCall(func() C.whisper_error_t {
+		return C.whisper_transcribe_pcm(
+			m.handle,
+			(*C.float)(unsafe.Pointer(&samples[0])),
+			C.size_t(len(samples)),
+			&cOpts,
+			&cResult,
+		)
+	})
+	runtime.KeepAlive(m)
+	if err != nil {
+		return nil, err
 	}
 	defer C.whisper_result_free(&cResult)
 
@@ -123,9 +130,12 @@ func (m *Model) DetectLanguage(path string) ([]LanguageProb, error) {
 	var cProbs *C.whisper_language_prob_t
 	var count C.size_t
 
-	errCode := C.whisper_detect_language_file(m.handle, cPath, &cProbs, &count)
-	if errCode != C.WHISPER_OK {
-		return nil, errorFromCode(errCode)
+	err := checkCall(func() C.whisper_error_t {
+		return C.whisper_detect_language_file(m.handle, cPath, &cProbs, &count)
+	})
+	runtime.KeepAlive(m)
+	if err != nil {
+		return nil, err
 	}
 	defer C.whisper_language_probs_free(cProbs, count)
 
@@ -150,25 +160,34 @@ func (m *Model) DetectLanguagePCM(samples []float32) ([]LanguageProb, error) {
 	var cProbs *C.whisper_language_prob_t
 	var count C.size_t
 
-	errCode := C.whisper_detect_language_pcm(
-		m.handle,
-		(*C.float)(unsafe.Pointer(&samples[0])),
-		C.size_t(len(samples)),
-		&cProbs,
-		&count,
-	)
-	if errCode != C.WHISPER_OK {
-		return nil, errorFromCode(errCode)
+	err := checkCall(func() C.whisper_error_t {
+		return C.whisper_detect_language_pcm(
+			m.handle,
+			(*C.float)(unsafe.Pointer(&samples[0])),
+			C.size_t(len(samples)),
+			&cProbs,
+			&count,
+		)
+	})
+	runtime.KeepAlive(m)
+	if err != nil {
+		return nil, err
 	}
 	defer C.whisper_language_probs_free(cProbs, count)
 
 	return languageProbsFromC(cProbs, int(count)), nil
 }
 
-// toCOptions converts Go options to C options struct.
+// toCOptions converts Go options to C options struct. Everything it points to is
+// C memory (cgo forbids passing Go memory that holds Go pointers) and must be
+// released with freeCOptions.
 func toCOptions(opts *TranscribeOptions) C.whisper_transcribe_options_t {
 	var cOpts C.whisper_transcribe_options_t
 	C.whisper_transcribe_options_init(&cOpts)
+	// These defaults are string constants, which freeCOptions must not free. NULL
+	// means the same: detect the language, and transcribe.
+	cOpts.language = nil
+	cOpts.task = nil
 
 	cOpts.beam_size = C.int32_t(opts.BeamSize)
 	cOpts.best_of = C.int32_t(opts.BestOf)
@@ -209,8 +228,9 @@ func toCOptions(opts *TranscribeOptions) C.whisper_transcribe_options_t {
 		}
 	}
 
-	if len(opts.TemperatureFallback) > 0 {
-		cOpts.temperature_fallback = (*C.float)(unsafe.Pointer(&opts.TemperatureFallback[0]))
+	// A non-nil empty list disables fallback, so it must stay distinct from nil.
+	if opts.TemperatureFallback != nil {
+		cOpts.temperature_fallback = (*C.float)(cArray(opts.TemperatureFallback))
 		cOpts.temperature_fallback_count = C.size_t(len(opts.TemperatureFallback))
 	}
 
@@ -231,15 +251,25 @@ func toCOptions(opts *TranscribeOptions) C.whisper_transcribe_options_t {
 	}
 
 	if len(opts.SuppressTokens) > 0 {
-		cOpts.suppress_tokens = (*C.int32_t)(unsafe.Pointer(&opts.SuppressTokens[0]))
+		cOpts.suppress_tokens = (*C.int32_t)(cArray(opts.SuppressTokens))
 		cOpts.suppress_tokens_count = C.size_t(len(opts.SuppressTokens))
 	}
 
 	return cOpts
 }
 
-// freeCOptions frees C strings allocated in toCOptions.
+// cArray copies a slice to C memory. The result is never nil.
+func cArray[T float32 | int32](values []T) unsafe.Pointer {
+	size := len(values) * int(unsafe.Sizeof(T(0)))
+	p := C.malloc(C.size_t(max(size, 1)))
+	copy(unsafe.Slice((*T)(p), len(values)), values)
+	return p
+}
+
+// freeCOptions frees the C memory allocated in toCOptions.
 func freeCOptions(cOpts *C.whisper_transcribe_options_t) {
+	C.free(unsafe.Pointer(cOpts.temperature_fallback))
+	C.free(unsafe.Pointer(cOpts.suppress_tokens))
 	if cOpts.language != nil {
 		C.free(unsafe.Pointer(cOpts.language))
 	}
@@ -260,24 +290,18 @@ func freeCOptions(cOpts *C.whisper_transcribe_options_t) {
 	}
 }
 
-// defaultVADModelPath resolves the bundled Silero model location, checking the
-// WHISPER_CT2_VAD_MODEL env var first, then common relative locations. Returns
-// "" if not found, in which case the C layer falls back to the energy VAD.
+// defaultVADModelPath resolves the Silero model location: the
+// WHISPER_CT2_VAD_MODEL env var, then the directory of the running executable.
+// It returns "" otherwise, and the C layer then uses the copy installed with the
+// library or in the source tree it was built from.
 func defaultVADModelPath() string {
 	if p := os.Getenv("WHISPER_CT2_VAD_MODEL"); p != "" {
 		return p
 	}
-	candidates := []string{
-		"csrc/assets/silero_vad_v6.onnx",
-		filepath.Join("..", "..", "csrc", "assets", "silero_vad_v6.onnx"),
-	}
 	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates,
-			filepath.Join(filepath.Dir(exe), "silero_vad_v6.onnx"))
-	}
-	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
-			return c
+		p := filepath.Join(filepath.Dir(exe), "silero_vad_v6.onnx")
+		if _, err := os.Stat(p); err == nil {
+			return p
 		}
 	}
 	return ""
@@ -296,11 +320,11 @@ func resultFromC(cResult *C.whisper_result_t) *Result {
 		cSegments := unsafe.Slice(cResult.segments, segmentCount)
 		result.Segments = make([]Segment, segmentCount)
 
-		var textBuilder strings.Builder
+		texts := make([]string, segmentCount)
 		for i, cs := range cSegments {
 			text := C.GoString(cs.text)
 			seg := Segment{
-				Text:         text,
+				Text:         strings.TrimSpace(text),
 				Start:        time.Duration(float64(cs.start_time) * float64(time.Second)),
 				End:          time.Duration(float64(cs.end_time) * float64(time.Second)),
 				Score:        float32(cs.score),
@@ -320,15 +344,18 @@ func resultFromC(cResult *C.whisper_result_t) *Result {
 				}
 			}
 			result.Segments[i] = seg
-			if i > 0 {
-				textBuilder.WriteString(" ")
-			}
-			textBuilder.WriteString(text)
+			texts[i] = text
 		}
-		result.Text = strings.TrimSpace(textBuilder.String())
+		result.Text = joinSegments(texts)
 	}
 
 	return result
+}
+
+// joinSegments builds the full text from untrimmed segment texts. Whisper emits
+// the separating space itself, and only for languages that use one.
+func joinSegments(texts []string) string {
+	return strings.TrimSpace(strings.Join(texts, ""))
 }
 
 // languageProbsFromC converts C language probabilities to Go slice.

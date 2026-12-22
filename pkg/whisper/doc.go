@@ -26,7 +26,8 @@
 //
 //	pip install ctranslate2 transformers[torch]
 //	ct2-transformers-converter --model openai/whisper-base \
-//	    --output_dir whisper-base-ct2 --quantization float32
+//	    --output_dir whisper-base-ct2 --quantization float32 \
+//	    --copy_files tokenizer.json preprocessor_config.json
 //
 // # Transcription Options
 //
@@ -53,5 +54,6 @@
 // # Thread Safety
 //
 // Model instances support concurrent transcription calls from multiple goroutines.
+// ModelConfig.InterThreads sets how many run in parallel; the rest wait.
 // Do not call Close while other goroutines are actively using the model.
 package whisper

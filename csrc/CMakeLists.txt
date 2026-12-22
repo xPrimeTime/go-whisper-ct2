@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(whisper_ct2 VERSION 1.2.0 LANGUAGES CXX)
+project(whisper_ct2 VERSION 1.2.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -66,7 +66,14 @@ target_compile_definitions(whisper_ct2 PRIVATE
 )
 
 if(_silero_enabled)
-    target_compile_definitions(whisper_ct2 PRIVATE WHISPER_CT2_WITH_SILERO_VAD=1)
+    include(GNUInstallDirs)
+    target_compile_definitions(whisper_ct2 PRIVATE
+        WHISPER_CT2_WITH_SILERO_VAD=1
+        WHISPER_CT2_VAD_MODEL_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/assets/silero_vad_v6.onnx"
+        WHISPER_CT2_VAD_MODEL_INSTALLED="${CMAKE_INSTALL_FULL_DATADIR}/whisper_ct2/silero_vad_v6.onnx"
+    )
+    install(FILES assets/silero_vad_v6.onnx
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/whisper_ct2)
     target_include_directories(whisper_ct2 PRIVATE ${ONNXRUNTIME_INCLUDE_DIR})
     target_link_libraries(whisper_ct2 PRIVATE ${ONNXRUNTIME_LIB})
     get_filename_component(_ort_lib_dir "${ONNXRUNTIME_LIB}" DIRECTORY)

@@ -7,21 +7,22 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"runtime"
 )
 
 // Sentinel errors for common failure modes.
 var (
-	ErrInvalidArgument          = errors.New("whisper: invalid argument")
-	ErrModelNotFound            = errors.New("whisper: model not found")
-	ErrModelLoadFailed          = errors.New("whisper: failed to load model")
-	ErrAudioLoadFailed          = errors.New("whisper: failed to load audio")
-	ErrTranscribeFailed         = errors.New("whisper: transcription failed")
-	ErrOutOfMemory              = errors.New("whisper: out of memory")
-	ErrInvalidModel             = errors.New("whisper: invalid model handle")
-	ErrNotMultilingual          = errors.New("whisper: model is not multilingual")
-	ErrUnsupportedAudioFormat   = errors.New("whisper: unsupported audio format")
-	ErrEmptyAudio               = errors.New("whisper: empty audio input")
-	ErrInternal                 = errors.New("whisper: internal error")
+	ErrInvalidArgument        = errors.New("whisper: invalid argument")
+	ErrModelNotFound          = errors.New("whisper: model not found")
+	ErrModelLoadFailed        = errors.New("whisper: failed to load model")
+	ErrAudioLoadFailed        = errors.New("whisper: failed to load audio")
+	ErrTranscribeFailed       = errors.New("whisper: transcription failed")
+	ErrOutOfMemory            = errors.New("whisper: out of memory")
+	ErrInvalidModel           = errors.New("whisper: invalid model handle")
+	ErrNotMultilingual        = errors.New("whisper: model is not multilingual")
+	ErrUnsupportedAudioFormat = errors.New("whisper: unsupported audio format")
+	ErrEmptyAudio             = errors.New("whisper: empty audio input")
+	ErrInternal               = errors.New("whisper: internal error")
 )
 
 // Error wraps a whisper error with additional context from the C layer.
@@ -42,7 +43,15 @@ func (e *Error) Unwrap() error {
 	return e.Err
 }
 
-// errorFromCode converts a C error code to a Go error.
+// checkCall runs a C call and converts its error code. The detailed message is
+// thread-local in C, so both must happen on the same OS thread.
+func checkCall(call func() C.whisper_error_t) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	return errorFromCode(call())
+}
+
+// errorFromCode converts a C error code to a Go error. Use it through checkCall.
 func errorFromCode(code C.whisper_error_t) error {
 	if code == C.WHISPER_OK {
 		return nil

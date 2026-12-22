@@ -17,18 +17,23 @@ type Model struct {
 
 // ModelConfig contains model loading configuration.
 type ModelConfig struct {
-	// Device specifies the compute device. Currently only "cpu" is supported.
+	// Device specifies the compute device. Currently only "cpu" is supported;
+	// any other value is an error.
 	Device string
 
 	// ComputeType specifies the numerical precision.
-	// Options: "int8", "int16", "float16", "float32", "default"
+	// Options: "int8", "int8_float32", "int8_float16", "int8_bfloat16", "int16",
+	// "float16", "bfloat16", "float32", "default". Types the CPU or the
+	// CTranslate2 build cannot run, and unknown names, are errors.
 	ComputeType string
 
-	// InterThreads specifies the number of threads for batch parallelization.
+	// InterThreads is the number of transcriptions that can run in parallel on
+	// this model. They share the model weights. Total CPU use is roughly
+	// InterThreads * IntraThreads.
 	// Default: 1
 	InterThreads int
 
-	// IntraThreads specifies the number of threads within operations.
+	// IntraThreads specifies the number of threads used by each transcription.
 	// 0 means auto-detect based on CPU cores.
 	// Default: 0
 	IntraThreads int
@@ -47,7 +52,11 @@ func DefaultModelConfig() ModelConfig {
 // LoadModel loads a Whisper model from a CTranslate2 model directory.
 //
 // The model directory should contain files created by ct2-transformers-converter,
-// including model.bin, vocabulary files, and configuration.
+// including model.bin, config.json and vocabulary.json (or vocabulary.txt), plus
+// the original model's tokenizer.json.
+//
+// The error matches ErrModelNotFound if the directory has no model.bin, and
+// ErrModelLoadFailed if the model is there but cannot be loaded.
 //
 // Example:
 //
@@ -79,9 +88,10 @@ func LoadModel(path string, config ModelConfig) (*Model, error) {
 	cConfig.intra_threads = C.int32_t(config.IntraThreads)
 
 	var handle C.whisper_model_t
-	errCode := C.whisper_model_load(cPath, &cConfig, &handle)
-	if errCode != C.WHISPER_OK {
-		return nil, errorFromCode(errCode)
+	if err := checkCall(func() C.whisper_error_t {
+		return C.whisper_model_load(cPath, &cConfig, &handle)
+	}); err != nil {
+		return nil, err
 	}
 
 	model := &Model{handle: handle}
@@ -109,6 +119,7 @@ func (m *Model) IsMultilingual() bool {
 	if m.handle == nil {
 		return false
 	}
+	defer runtime.KeepAlive(m)
 	return bool(C.whisper_model_is_multilingual(m.handle))
 }
 
@@ -119,5 +130,16 @@ func (m *Model) NumMels() int {
 	if m.handle == nil {
 		return 0
 	}
+	defer runtime.KeepAlive(m)
 	return int(C.whisper_model_n_mels(m.handle))
+}
+
+// NumWorkers returns how many transcriptions the model can run in parallel
+// (ModelConfig.InterThreads). Further concurrent calls wait for a free worker.
+func (m *Model) NumWorkers() int {
+	if m.handle == nil {
+		return 0
+	}
+	defer runtime.KeepAlive(m)
+	return int(C.whisper_model_num_workers(m.handle))
 }

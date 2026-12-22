@@ -84,4 +84,3 @@ func TestTokenizerParityAgainstPython(t *testing.T) {
 		})
 	}
 }
-

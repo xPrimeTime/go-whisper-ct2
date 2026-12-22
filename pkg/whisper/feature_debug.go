@@ -16,15 +16,17 @@ func computeMelFile(path string, nMels int) (rows, cols int, values []float32, e
 	var cRows C.size_t
 	var cCols C.size_t
 
-	errCode := C.whisper_compute_mel_file(
-		cPath,
-		C.int32_t(nMels),
-		&cFeatures,
-		&cRows,
-		&cCols,
-	)
-	if errCode != C.WHISPER_OK {
-		return 0, 0, nil, errorFromCode(errCode)
+	err = checkCall(func() C.whisper_error_t {
+		return C.whisper_compute_mel_file(
+			cPath,
+			C.int32_t(nMels),
+			&cFeatures,
+			&cRows,
+			&cCols,
+		)
+	})
+	if err != nil {
+		return 0, 0, nil, err
 	}
 	if cFeatures == nil {
 		return 0, 0, nil, ErrInternal

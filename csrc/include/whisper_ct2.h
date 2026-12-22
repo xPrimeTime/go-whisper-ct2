@@ -52,8 +52,8 @@ void whisper_clear_error(void);
 typedef struct {
     const char* device;           /* "cpu" only for now */
     const char* compute_type;     /* "int8", "int8_float32", "int8_float16", "int8_bfloat16", "int16", "float16", "bfloat16", "float32", "default" */
-    int32_t inter_threads;        /* Threads for batch parallelization (default: 1) */
-    int32_t intra_threads;        /* Threads within operations (default: 0 = auto) */
+    int32_t inter_threads;        /* Number of transcriptions that can run in parallel (default: 1) */
+    int32_t intra_threads;        /* Threads used by each of them (default: 0 = auto) */
 } whisper_model_config_t;
 
 /* Initialize config with defaults */
@@ -85,6 +85,9 @@ bool whisper_model_is_multilingual(whisper_model_t model);
 /* Get number of mel frequency bins (80 or 128) */
 int32_t whisper_model_n_mels(whisper_model_t model);
 
+/* Get number of transcriptions that can run in parallel (inter_threads) */
+int32_t whisper_model_num_workers(whisper_model_t model);
+
 /* ============================================================================
  * Transcription Options
  * ============================================================================ */
@@ -92,15 +95,16 @@ int32_t whisper_model_n_mels(whisper_model_t model);
 typedef struct {
     /* Decoding parameters */
     int32_t beam_size;              /* Beam search width (default: 5) */
-    int32_t best_of;                /* Number of candidates to generate (default: 5, same as faster-whisper) */
+    int32_t best_of;                /* Candidates when sampling, i.e. at temperature > 0 (default: 5) */
     float patience;                 /* Beam search patience factor (default: 1.0) */
     float length_penalty;           /* Length penalty (default: 1.0) */
     float repetition_penalty;       /* Repetition penalty (default: 1.0) */
     int32_t no_repeat_ngram_size;   /* Prevent n-gram repetition (default: 0) */
-    int32_t max_length;             /* Max tokens per segment (default: 448) */
+    int32_t max_length;             /* Max tokens per window including the prompt, 1-448 (default: 448) */
 
-    /* Sampling parameters (for sampling_topk > 1) */
-    int32_t sampling_topk;          /* Top-k sampling (default: 1 = greedy/beam) */
+    /* Sampling parameters. With sampling_topk != 1 and no temperature_fallback list,
+     * a single attempt samples at sampling_temperature instead of beam search. */
+    int32_t sampling_topk;          /* Top-k sampling (default: 1 = greedy/beam, 0 = full distribution) */
     float sampling_temperature;     /* Sampling temperature (default: 1.0) */
 
     /* Timestamp parameters */
@@ -118,7 +122,7 @@ typedef struct {
 
     /* Prompt options (matching faster-whisper) */
     const char* initial_prompt;     /* Optional text to provide as a prompt for the first window */
-    const char* prefix;             /* Optional text to provide as a prefix at the beginning of each window */
+    const char* prefix;             /* Optional text to provide as a prefix for the first window */
     const char* hotwords;           /* Hotwords/hint phrases to the model (has no effect if prefix is not NULL) */
 
     /* Output options */
@@ -134,14 +138,15 @@ typedef struct {
     float prompt_reset_on_temperature; /* Reset prompt context when fallback temperature exceeds this (default: 0.5) */
 
     /* Temperature fallback (for retrying on failure) */
-    const float* temperature_fallback; /* Array of temperatures to try (default: [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]) */
-    size_t temperature_fallback_count;  /* Number of temperatures (default: 6) */
+    const float* temperature_fallback; /* Temperatures to try; NULL = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0] */
+    size_t temperature_fallback_count;  /* Number of temperatures; 0 with a non-NULL array disables fallback */
 
     /* VAD (Voice Activity Detection) options */
     bool vad_filter;                /* Enable VAD filtering (default: false) */
     int32_t vad_mode;               /* 0 = energy/RMS, 1 = Silero ONNX (default: 1) */
-    const char* vad_model_path;     /* Path to silero_vad_v6.onnx (required for Silero mode) */
-    float vad_threshold;            /* Speech threshold in [0, 1] (default: 0.5) */
+    const char* vad_model_path;     /* Path to silero_vad_v6.onnx (NULL = bundled model) */
+    float vad_threshold;            /* Speech threshold in [0, 1] (default: 0.5). Silero: probability.
+                                     * Energy: position between noise floor and speech level, in dB */
     int32_t vad_min_silence_ms;     /* Min silence duration in ms (default: 2000) */
     int32_t vad_min_speech_ms;      /* Min speech duration in ms (default: 0) */
     int32_t vad_speech_pad_ms;      /* Padding for speech chunks in ms (default: 400) */
@@ -166,7 +171,8 @@ typedef struct {
 } whisper_word_t;
 
 typedef struct {
-    char* text;                     /* Transcribed text (UTF-8), owned by result */
+    char* text;                     /* Transcribed text (UTF-8), owned by result. Keeps its leading space,
+                                     * so concatenating segments gives the full text */
     float start_time;               /* Start time in seconds */
     float end_time;                 /* End time in seconds */
     float score;                    /* Confidence score (if requested) */

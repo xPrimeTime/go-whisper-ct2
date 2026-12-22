@@ -6,7 +6,10 @@ package whisper
 */
 import "C"
 
-import "unsafe"
+import (
+	"runtime"
+	"unsafe"
+)
 
 func (m *Model) tokenizeTextDebug(text string) ([]uint32, error) {
 	if m == nil || m.handle == nil {
@@ -18,9 +21,12 @@ func (m *Model) tokenizeTextDebug(text string) ([]uint32, error) {
 
 	var cTokens *C.uint32_t
 	var cCount C.size_t
-	errCode := C.whisper_tokenize_text(m.handle, cText, &cTokens, &cCount)
-	if errCode != C.WHISPER_OK {
-		return nil, errorFromCode(errCode)
+	err := checkCall(func() C.whisper_error_t {
+		return C.whisper_tokenize_text(m.handle, cText, &cTokens, &cCount)
+	})
+	runtime.KeepAlive(m)
+	if err != nil {
+		return nil, err
 	}
 	defer C.whisper_buffer_free(unsafe.Pointer(cTokens))
 
@@ -42,9 +48,12 @@ func (m *Model) decodeTokensDebug(tokens []uint32) (string, error) {
 	}
 
 	var cText *C.char
-	errCode := C.whisper_decode_tokens(m.handle, cTokens, C.size_t(len(tokens)), &cText)
-	if errCode != C.WHISPER_OK {
-		return "", errorFromCode(errCode)
+	err := checkCall(func() C.whisper_error_t {
+		return C.whisper_decode_tokens(m.handle, cTokens, C.size_t(len(tokens)), &cText)
+	})
+	runtime.KeepAlive(m)
+	if err != nil {
+		return "", err
 	}
 	defer C.whisper_string_free(cText)
 

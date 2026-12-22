@@ -10,6 +10,7 @@
 
 namespace whisper_ct2 {
 
+// Immutable once loaded: concurrent transcriptions share one instance unlocked.
 class ByteLevelBPETokenizer {
 public:
   static ByteLevelBPETokenizer load(const std::string& path, const ctranslate2::Vocabulary& vocabulary);
@@ -64,7 +65,6 @@ private:
   std::unordered_map<merge_pair_t, size_t, merge_pair_hash_t> _merge_ranks;
   std::string _byte_encoder[256];
   std::unordered_map<std::string, uint8_t> _byte_decoder;
-  mutable std::unordered_map<std::string, std::vector<size_t>> _piece_cache;
 
   size_t _start_of_transcript_id = 0;
   size_t _start_of_prev_id = 0;

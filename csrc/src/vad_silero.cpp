@@ -101,31 +101,29 @@ public:
                                         _input_names.data(), inputs.data(), inputs.size(),
                                         _output_names.data(), _output_names.size());
 
-            // Identify the probability output (shape (bn,1)) and the carried
-            // LSTM states (shape (1,1,128)); states come back in h, c order.
-            std::vector<float*> states;
-            float* prob_data = nullptr;
-            size_t prob_count = 0;
-            for (auto& out : outputs) {
-                auto info = out.GetTensorTypeAndShapeInfo();
-                const size_t count = info.GetElementCount();
-                if (count == bn) {
-                    prob_data = out.GetTensorMutableData<float>();
-                    prob_count = count;
-                } else if (count == static_cast<size_t>(kStateSize)) {
-                    states.push_back(out.GetTensorMutableData<float>());
+            // Match outputs by name: with 128 windows the probabilities have as
+            // many elements as each LSTM state, so size cannot tell them apart.
+            const float* prob_data = nullptr;
+            for (size_t o = 0; o < outputs.size(); ++o) {
+                const std::string& name = _output_names_str[o];
+                const float* data = outputs[o].GetTensorData<float>();
+                const size_t count = outputs[o].GetTensorTypeAndShapeInfo().GetElementCount();
+                const size_t expected = name == "speech_probs" ? bn : static_cast<size_t>(kStateSize);
+                if (count != expected) {
+                    throw std::runtime_error("Unexpected Silero VAD output size: " + name);
+                }
+                if (name == "speech_probs") {
+                    prob_data = data;
+                } else if (name == "hn") {
+                    std::copy(data, data + kStateSize, h.begin());
+                } else if (name == "cn") {
+                    std::copy(data, data + kStateSize, c.begin());
                 }
             }
             if (!prob_data) {
-                throw std::runtime_error("Silero VAD produced no probability output");
+                throw std::runtime_error("Silero VAD produced no speech_probs output");
             }
-            if (states.size() >= 2) {
-                std::copy(states[0], states[0] + kStateSize, h.begin());
-                std::copy(states[1], states[1] + kStateSize, c.begin());
-            }
-            for (size_t i = 0; i < prob_count; ++i) {
-                probs.push_back(prob_data[i]);
-            }
+            probs.insert(probs.end(), prob_data, prob_data + bn);
         }
 
         return probs;

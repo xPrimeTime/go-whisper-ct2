@@ -17,8 +17,8 @@ type TranscribeOptions struct {
 	// Default: 5
 	BeamSize int
 
-	// BestOf is the number of candidate sequences to generate.
-	// This is critical for beam search performance (maps to num_hypotheses in CTranslate2).
+	// BestOf is the number of candidates sampled when decoding at a temperature
+	// above 0. Beam search does not use it.
 	// Default: 5 (same as faster-whisper)
 	BestOf int
 
@@ -39,17 +39,17 @@ type TranscribeOptions struct {
 	// Default: 0
 	NoRepeatNgramSize int
 
-	// MaxLength is the maximum tokens per segment.
+	// MaxLength is the maximum tokens per 30s window including the prompt (1-448).
 	// Default: 448
 	MaxLength int
 
 	// SamplingTopK enables top-k sampling.
-	// 1 means greedy/beam search.
+	// 1 means greedy/beam search, 0 samples from the full distribution.
 	// Default: 1
 	SamplingTopK int
 
 	// SamplingTemperature controls randomness in sampling.
-	// Only used when SamplingTopK > 1.
+	// Only used when SamplingTopK is not 1 and TemperatureFallback is empty.
 	// Default: 1.0
 	SamplingTemperature float32
 
@@ -85,7 +85,7 @@ type TranscribeOptions struct {
 	// Default: ""
 	InitialPrompt string
 
-	// Prefix is optional text to provide as a prefix at the beginning of each window.
+	// Prefix is optional text to provide as a prefix for the first window.
 	// This takes precedence over hotwords.
 	// Default: ""
 	Prefix string
@@ -136,7 +136,8 @@ type TranscribeOptions struct {
 
 	// TemperatureFallback is a list of temperatures to try on quality failure.
 	// If nil, uses default: [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
-	// Set to empty slice to disable fallback.
+	// Set to a non-nil empty slice to disable fallback (one attempt per window).
+	// If nil and sampling is enabled, one attempt is made at SamplingTemperature.
 	TemperatureFallback []float32
 
 	// VADFilter enables a Voice Activity Detection prefilter.
@@ -149,13 +150,16 @@ type TranscribeOptions struct {
 	VADMode VADMode
 
 	// VADModelPath is the path to silero_vad_v6.onnx, used when VADMode is
-	// VADModeSilero. If empty, a default location is resolved (the
-	// WHISPER_CT2_VAD_MODEL env var, then bundled csrc/assets paths). If the
-	// model cannot be found or loaded, the energy VAD is used as a fallback.
+	// VADModeSilero. If empty, it is looked up in the WHISPER_CT2_VAD_MODEL env
+	// var, next to the executable, then where the C++ library was installed or
+	// built. If none has it, the energy VAD is used and a warning is printed.
+	// A path given here (or in the env var) that fails to load is an error.
 	VADModelPath string
 
 	// VADThreshold is the speech threshold for VAD.
-	// Probabilities above this value are considered speech.
+	// Silero: probabilities above this value are considered speech.
+	// Energy: position of the threshold between the noise floor (0) and the
+	// speech level (1), on a dB scale.
 	// Default: 0.5
 	VADThreshold float32
 
@@ -251,7 +255,7 @@ func WithBeamSize(size int) Option {
 
 // WithBestOf sets the number of candidate sequences to generate.
 //
-// This is critical for beam search performance. Should typically match BeamSize.
+// It only applies when sampling at a temperature above 0, not to beam search.
 // Default: 5 (same as faster-whisper)
 func WithBestOf(count int) Option {
 	return func(o *TranscribeOptions) {
@@ -294,7 +298,7 @@ func WithNoRepeatNgramSize(size int) Option {
 	}
 }
 
-// WithMaxLength sets the maximum tokens per segment.
+// WithMaxLength sets the maximum tokens per window including the prompt (1-448).
 func WithMaxLength(length int) Option {
 	return func(o *TranscribeOptions) {
 		o.MaxLength = length
@@ -305,6 +309,8 @@ func WithMaxLength(length int) Option {
 //
 // When topK > 1, the model samples from the top-k tokens instead of
 // using beam search. Temperature controls randomness (higher = more random).
+// One attempt is made at that temperature, unless WithTemperatureFallback gives a
+// list, which then sets the temperatures while topK still applies.
 func WithSampling(topK int, temperature float32) Option {
 	return func(o *TranscribeOptions) {
 		o.SamplingTopK = topK
@@ -395,7 +401,8 @@ func WithLogprobThreshold(threshold float32) Option {
 //
 // When a chunk fails quality checks, it's retried with each temperature.
 // Default: [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
-// Set to empty slice to disable fallback (use temperature from sampling options).
+// Set to a non-nil empty slice to disable fallback: one beam search attempt, or
+// one sampling attempt when used with WithSampling.
 func WithTemperatureFallback(temps []float32) Option {
 	return func(o *TranscribeOptions) {
 		o.TemperatureFallback = temps
@@ -412,7 +419,7 @@ func WithInitialPrompt(prompt string) Option {
 	}
 }
 
-// WithPrefix sets a prefix at the beginning of each window.
+// WithPrefix sets a prefix for the first window.
 //
 // This takes precedence over hotwords if both are set.
 // The prefix is added after the timestamp token.

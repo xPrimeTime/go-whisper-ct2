@@ -23,6 +23,8 @@
 #include <limits>
 #include <chrono>
 #include <cstdio>
+#include <new>
+#include <stdexcept>
 #include <zlib.h>
 
 using namespace whisper_ct2;
@@ -33,7 +35,7 @@ using namespace whisper_ct2;
 
 
 // Version info
-static const char* VERSION = "1.2.0";
+static const char* VERSION = "1.2.1";
 
 using steady_clock = std::chrono::steady_clock;
 
@@ -188,7 +190,7 @@ static std::string trim_ascii_copy(const std::string& text) {
 
 // Helper: Convert compute type string to enum
 static ctranslate2::ComputeType parse_compute_type(const char* compute_type) {
-    if (!compute_type || std::string(compute_type) == "default") {
+    if (!compute_type || compute_type[0] == '\0' || std::string(compute_type) == "default") {
         return ctranslate2::ComputeType::DEFAULT;
     }
     std::string ct = compute_type;
@@ -200,7 +202,7 @@ static ctranslate2::ComputeType parse_compute_type(const char* compute_type) {
     if (ct == "float16") return ctranslate2::ComputeType::FLOAT16;
     if (ct == "bfloat16") return ctranslate2::ComputeType::BFLOAT16;
     if (ct == "float32") return ctranslate2::ComputeType::FLOAT32;
-    return ctranslate2::ComputeType::DEFAULT;
+    throw std::invalid_argument("Unknown compute type '" + ct + "'");
 }
 
 // Helper: Build prompt tokens for Whisper (matching Python's get_prompt)
@@ -220,7 +222,7 @@ static std::vector<size_t> build_prompt(
     size_t max_length
 ) {
     std::vector<size_t> prompt;
-    const size_t half_max = max_length / 2 - 1;
+    const size_t half_max = max_length >= 2 ? max_length / 2 - 1 : 0;
     const bool has_prefix = prefix && prefix[0] != '\0';
     const bool has_hotwords = hotwords && hotwords[0] != '\0';
 
@@ -256,11 +258,12 @@ static std::vector<size_t> build_prompt(
         prompt.push_back(tokenizer.token_to_id("<|" + std::string(language) + "|>"));
     }
 
-    // Add task token (Python lines 1555-1556)
-    if (task && std::string(task) == "translate") {
-        prompt.push_back(tokenizer.translate_id());
-    } else {
-        prompt.push_back(tokenizer.transcribe_id());
+    // Add task token. English-only models were trained without language and task
+    // tokens and produce no text when given one.
+    if (is_multilingual) {
+        prompt.push_back(task && std::string(task) == "translate"
+                             ? tokenizer.translate_id()
+                             : tokenizer.transcribe_id());
     }
 
     // Add notimestamps if requested (Python lines 1554-1555)
@@ -278,6 +281,12 @@ static std::vector<size_t> build_prompt(
             prompt.push_back(tokenizer.timestamp_begin_id());
         }
         prompt.insert(prompt.end(), prefix_tokens.begin(), prefix_tokens.end());
+    }
+
+    if (prompt.size() > max_length) {
+        throw std::invalid_argument(
+            "Prompt of " + std::to_string(prompt.size()) + " tokens exceeds max_length " +
+            std::to_string(max_length) + "; shorten the hotwords, prefix or initial prompt");
     }
 
     return prompt;
@@ -406,8 +415,13 @@ static std::vector<split_segment_t> split_segments_by_timestamps(
             std::vector<size_t> sliced(tokens.begin() + static_cast<std::ptrdiff_t>(last_slice),
                                        tokens.begin() + static_cast<std::ptrdiff_t>(current_slice));
             if (!sliced.empty()) {
-                const size_t start_pos = sliced.front() - timestamp_begin;
-                const size_t end_pos = sliced.back() - timestamp_begin;
+                // A slice can start with text (e.g. after a prefix); it then starts
+                // at the window start rather than at a wrapped-around offset.
+                const auto position = [timestamp_begin](size_t token) -> size_t {
+                    return token >= timestamp_begin ? token - timestamp_begin : 0;
+                };
+                const size_t start_pos = position(sliced.front());
+                const size_t end_pos = position(sliced.back());
                 split_segment_t seg;
                 seg.start = time_offset + static_cast<float>(start_pos * TIME_PRECISION);
                 seg.end = time_offset + static_cast<float>(end_pos * TIME_PRECISION);
@@ -468,7 +482,6 @@ static std::vector<sample_range_t> detect_speech_ranges(
     }
 
     std::vector<float> frame_rms(num_frames, 0.0f);
-    float max_rms = 0.0f;
     for (size_t i = 0; i < num_frames; ++i) {
         const size_t frame_start = i * frame_samples;
         const size_t frame_end = std::min(frame_start + frame_samples, samples.size());
@@ -484,15 +497,50 @@ static std::vector<sample_range_t> detect_speech_ranges(
 
         const float rms = static_cast<float>(std::sqrt(sum_sq / static_cast<double>(frame_end - frame_start)));
         frame_rms[i] = rms;
-        max_rms = std::max(max_rms, rms);
     }
 
-    if (max_rms <= 1e-8f) {
+    // Speech level: the loudest 300ms window, judged by its median frame so that
+    // clicks and other short transients do not set the reference. Shorter windows
+    // are only tried when that finds nothing, for a brief utterance in silence.
+    constexpr float kSilenceRms = 3.2e-4f;  // about -70 dBFS
+    float speech_rms = 0.0f;
+    std::vector<float> window;
+    for (size_t length : {size_t{30}, size_t{10}, size_t{1}}) {
+        length = std::min(length, num_frames);
+        const size_t last_start = num_frames - length;
+        const size_t step = std::max<size_t>(1, length / 2);
+        for (size_t start = 0;; start = std::min(start + step, last_start)) {
+            const auto begin = frame_rms.begin() + static_cast<std::ptrdiff_t>(start);
+            window.assign(begin, begin + static_cast<std::ptrdiff_t>(length));
+            const auto mid = window.begin() + static_cast<std::ptrdiff_t>(length / 2);
+            std::nth_element(window.begin(), mid, window.end());
+            speech_rms = std::max(speech_rms, *mid);
+            if (start == last_start) {
+                break;
+            }
+        }
+        if (speech_rms >= kSilenceRms) {
+            break;
+        }
+    }
+    if (speech_rms < kSilenceRms) {
         return ranges;
     }
 
+    // Noise floor: the 10th percentile frame, at most 60 dB below speech.
+    std::vector<float> sorted = frame_rms;
+    auto p10 = sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 10);
+    std::nth_element(sorted.begin(), p10, sorted.end());
+    const float noise_rms = std::max(*p10, speech_rms * 1e-3f);
+
+    // Place the threshold between the two on a dB scale. With under 10 dB between
+    // them speech cannot be told apart by level, so keep everything.
+    constexpr float kMinDynamicRange = 3.162f;  // 10 dB
     const float normalized_threshold = std::clamp(opts.vad_threshold, 0.0f, 1.0f);
-    const float rms_threshold = normalized_threshold * max_rms;
+    const float dynamic_range = speech_rms / noise_rms;
+    const float rms_threshold = dynamic_range < kMinDynamicRange
+                                    ? 0.0f
+                                    : noise_rms * std::pow(dynamic_range, normalized_threshold);
 
     std::vector<bool> is_speech(num_frames, false);
     for (size_t i = 0; i < num_frames; ++i) {
@@ -589,23 +637,40 @@ static std::vector<sample_range_t> detect_speech_ranges(
     return ranges;
 }
 
+#ifdef WHISPER_CT2_WITH_SILERO_VAD
+// Path of the bundled Silero model: the caller's, else the installed copy, else
+// the source tree this library was built from. Empty if none exists.
+static std::string resolve_vad_model_path(const char* requested) {
+    if (requested && requested[0] != '\0') {
+        return requested;
+    }
+    for (const char* candidate : {WHISPER_CT2_VAD_MODEL_INSTALLED, WHISPER_CT2_VAD_MODEL_SOURCE}) {
+        if (std::ifstream(candidate).good()) {
+            return candidate;
+        }
+    }
+    return {};
+}
+#endif
+
 // Chooses the VAD backend. Silero (faster-whisper parity) is used when compiled
-// in, requested, and a model path is provided; otherwise falls back to the
-// energy/RMS VAD with a one-time warning.
+// in, requested, and a model is found; otherwise falls back to the energy/RMS
+// VAD with a warning. A caller-supplied path that fails to load is an error.
 static std::vector<sample_range_t> compute_speech_ranges(
     const std::vector<float>& samples,
     const whisper_transcribe_options_t& opts
 ) {
     if (opts.vad_mode == WHISPER_VAD_MODE_SILERO) {
 #ifdef WHISPER_CT2_WITH_SILERO_VAD
-        if (opts.vad_model_path && opts.vad_model_path[0] != '\0') {
+        const std::string vad_model_path = resolve_vad_model_path(opts.vad_model_path);
+        if (!vad_model_path.empty()) {
             VadOptions vopts;
             vopts.threshold = opts.vad_threshold;
             vopts.min_speech_duration_ms = opts.vad_min_speech_ms;
             vopts.min_silence_duration_ms = opts.vad_min_silence_ms;
             vopts.speech_pad_ms = opts.vad_speech_pad_ms;
             auto chunks = silero_get_speech_timestamps(
-                opts.vad_model_path, samples, vopts, AudioProcessor::SAMPLE_RATE);
+                vad_model_path, samples, vopts, AudioProcessor::SAMPLE_RATE);
             std::vector<sample_range_t> ranges;
             ranges.reserve(chunks.size());
             for (const auto& ch : chunks) {
@@ -616,7 +681,7 @@ static std::vector<sample_range_t> compute_speech_ranges(
             return ranges;
         }
         std::fprintf(stderr,
-            "WHISPER_CT2: Silero VAD requested but no vad_model_path set; "
+            "WHISPER_CT2: Silero VAD requested but silero_vad_v6.onnx was not found; "
             "falling back to energy VAD.\n");
 #else
         std::fprintf(stderr,
@@ -648,11 +713,14 @@ struct SpeechTimestampsMap {
         return m;
     }
 
+    static double round2(double x) { return std::round(x * 100.0) / 100.0; }
+
     size_t get_chunk_index(double time, bool is_end) const {
         if (chunk_end_sample.empty()) {
             return 0;
         }
-        const double query = std::floor(time * sample_rate) - (is_end ? 1.0 : 0.0);
+        // Times are multiples of 10ms held as float; undo the float error first.
+        const double query = std::floor(round2(time) * sample_rate + 1e-6) - (is_end ? 1.0 : 0.0);
         size_t idx = static_cast<size_t>(
             std::upper_bound(chunk_end_sample.begin(), chunk_end_sample.end(), query) -
             chunk_end_sample.begin());
@@ -666,7 +734,27 @@ struct SpeechTimestampsMap {
         if (total_silence_before.empty()) {
             return time;
         }
-        return total_silence_before[get_chunk_index(time, is_end)] + time;
+        return original_time_in_chunk(time, get_chunk_index(time, is_end));
+    }
+
+    double original_time_in_chunk(double time, size_t chunk) const {
+        return round2(total_silence_before[chunk] + time);
+    }
+
+    // Maps a word with a single chunk, chosen by its midpoint, so that a word
+    // touching a removed silence is not stretched across it.
+    void restore_word(float& start, float& end) const {
+        if (total_silence_before.empty()) {
+            return;
+        }
+        // The midpoint is a multiple of 5ms; undo the float error at that precision.
+        const double middle = std::round((static_cast<double>(start) + end) * 500.0) / 1000.0;
+        const double query = std::floor(middle * sample_rate + 1e-6);
+        const auto it = std::upper_bound(chunk_end_sample.begin(), chunk_end_sample.end(), query);
+        const size_t chunk = std::min<size_t>(it - chunk_end_sample.begin(),
+                                              chunk_end_sample.size() - 1);
+        start = static_cast<float>(original_time_in_chunk(start, chunk));
+        end = static_cast<float>(original_time_in_chunk(end, chunk));
     }
 };
 
@@ -721,15 +809,18 @@ static fallback_result_t generate_with_fallback(
         auto temp_opts = *ctx.base_gen_opts;
         temp_opts.return_scores = true;
         temp_opts.return_no_speech_prob = true;
-        temp_opts.sampling_temperature = temperature;
         if (temperature > 0.0f) {
+            temp_opts.sampling_temperature = temperature;
             temp_opts.beam_size = 1;
             temp_opts.num_hypotheses = opts.best_of;
-            temp_opts.sampling_topk = 0;  // sample over the full distribution
+            // Full distribution unless the caller asked for top-k sampling.
+            temp_opts.sampling_topk = opts.sampling_topk != 1 ? opts.sampling_topk : 0;
         } else {
             temp_opts.beam_size = opts.beam_size;
             temp_opts.patience = opts.patience;
             temp_opts.num_hypotheses = 1;
+            temp_opts.sampling_topk = 1;
+            temp_opts.sampling_temperature = 1.0f;
         }
 
         ctranslate2::models::WhisperGenerationResult result;
@@ -1097,7 +1188,6 @@ static void run_generate_segments(
     float& language_prob,
     bool& language_checked,
     std::vector<whisper_segment_t>& all_segments,
-    std::string& full_text,
     const SpeechTimestampsMap* time_map
 ) {
     whisper_model* model = ctx.model;
@@ -1157,7 +1247,7 @@ static void run_generate_segments(
 
         if (first_window && !language_checked && model->is_multilingual) {
             profile_scope_timer_t timer(ctx.profile->enabled ? &ctx.profile->language_detect_ms : nullptr);
-            auto lang_futures = model->model->detect_language(features);
+            auto lang_futures = model->model->detect_language(encoder_output);
             if (!lang_futures.empty()) {
                 auto lang_results = lang_futures[0].get();
                 if (!lang_results.empty()) {
@@ -1221,10 +1311,10 @@ static void run_generate_segments(
                 sot_sequence.push_back(
                     model->tokenizer->token_to_id("<|" + detected_language + "|>"));
             }
-            if (opts.task && std::string(opts.task) == "translate") {
-                sot_sequence.push_back(model->tokenizer->translate_id());
-            } else {
-                sot_sequence.push_back(model->tokenizer->transcribe_id());
+            if (model->is_multilingual) {
+                sot_sequence.push_back(opts.task && std::string(opts.task) == "translate"
+                                           ? model->tokenizer->translate_id()
+                                           : model->tokenizer->transcribe_id());
             }
 
             add_word_timestamps_window(model, sot_sequence, detected_language,
@@ -1255,21 +1345,31 @@ static void run_generate_segments(
         {
             profile_scope_timer_t timer(ctx.profile->enabled ? &ctx.profile->result_process_ms : nullptr);
             for (auto& seg : current) {
-                std::string text = decode_tokens(seg.tokens, *model->tokenizer, model->eot_token_id);
-                trim_ascii_whitespace(text);
-                if (seg.start == seg.end || text.empty()) {
+                // Keep the leading space: it is what separates segments, and
+                // languages written without spaces do not have one.
+                const std::string text =
+                    decode_tokens(seg.tokens, *model->tokenizer, model->eot_token_id);
+                if (seg.start == seg.end || trim_ascii_copy(text).empty()) {
                     continue;
                 }
                 all_tokens.insert(all_tokens.end(), seg.tokens.begin(), seg.tokens.end());
 
                 float start_t = seg.start;
                 float end_t = seg.end < seg.start ? seg.start : seg.end;
-                if (time_map) {
+                if (time_map && !seg.words.empty()) {
+                    for (auto& word : seg.words) {
+                        time_map->restore_word(word.start, word.end);
+                    }
+                    start_t = seg.words.front().start;
+                    end_t = seg.words.back().end;
+                } else if (time_map) {
                     start_t = static_cast<float>(time_map->get_original_time(start_t, false));
                     end_t = static_cast<float>(time_map->get_original_time(end_t, true));
                 }
 
-                whisper_segment_t out_seg;
+                // Append first so the owner of all_segments frees partial results.
+                all_segments.push_back(whisper_segment_t{});
+                whisper_segment_t& out_seg = all_segments.back();
                 out_seg.text = strdup_safe(text);
                 out_seg.start_time = start_t;
                 out_seg.end_time = end_t;
@@ -1285,26 +1385,14 @@ static void run_generate_segments(
                         out_seg.words = word_buf;
                         out_seg.word_count = seg.words.size();
                         for (size_t wi = 0; wi < seg.words.size(); ++wi) {
-                            float ws = seg.words[wi].start;
-                            float we = seg.words[wi].end;
-                            if (time_map) {
-                                ws = static_cast<float>(time_map->get_original_time(ws, false));
-                                we = static_cast<float>(time_map->get_original_time(we, true));
-                            }
                             word_buf[wi].word = strdup_safe(seg.words[wi].word);
-                            word_buf[wi].start = ws;
-                            word_buf[wi].end = we;
+                            word_buf[wi].start = seg.words[wi].start;
+                            word_buf[wi].end = seg.words[wi].end;
                             word_buf[wi].probability = seg.words[wi].probability;
                         }
                     }
                 }
 
-                all_segments.push_back(out_seg);
-
-                if (!full_text.empty()) {
-                    full_text += " ";
-                }
-                full_text += text;
             }
         }
 
@@ -1316,6 +1404,74 @@ static void run_generate_segments(
         }
         first_window = false;
     }
+}
+
+static void free_segment(whisper_segment_t& segment) {
+    free(segment.text);
+    if (segment.words) {
+        for (size_t w = 0; w < segment.word_count; ++w) {
+            free(segment.words[w].word);
+        }
+        free(segment.words);
+    }
+}
+
+// Owns segments until they are handed to the caller's result.
+struct segment_list_t {
+    std::vector<whisper_segment_t> segments;
+
+    segment_list_t() = default;
+    segment_list_t(const segment_list_t&) = delete;
+    segment_list_t& operator=(const segment_list_t&) = delete;
+    ~segment_list_t() {
+        for (auto& segment : segments) {
+            free_segment(segment);
+        }
+    }
+};
+
+// Returns a description of the first invalid option, or an empty string. Values
+// are signed here but unsigned in CTranslate2, so negatives must stop here.
+static std::string validate_options(const whisper_model& model,
+                                    const whisper_transcribe_options_t& opts) {
+    const auto non_negative = [](float x) { return std::isfinite(x) && x >= 0.0f; };
+    if (opts.beam_size < 1) return "beam_size must be at least 1";
+    if (opts.best_of < 1) return "best_of must be at least 1";
+    if (!(opts.patience > 0.0f) || !std::isfinite(opts.patience)) return "patience must be positive";
+    if (!std::isfinite(opts.length_penalty)) return "length_penalty must be finite";
+    if (!(opts.repetition_penalty > 0.0f) || !std::isfinite(opts.repetition_penalty)) {
+        return "repetition_penalty must be positive";
+    }
+    if (opts.no_repeat_ngram_size < 0) return "no_repeat_ngram_size must not be negative";
+    if (opts.max_length < 1 || opts.max_length > 448) return "max_length must be between 1 and 448";
+    if (opts.sampling_topk < 0) return "sampling_topk must not be negative";
+    if (!non_negative(opts.sampling_temperature)) return "sampling_temperature must not be negative";
+    if (opts.max_initial_timestamp_index < 0) return "max_initial_timestamp_index must not be negative";
+    if (opts.temperature_fallback) {
+        for (size_t i = 0; i < opts.temperature_fallback_count; ++i) {
+            if (!non_negative(opts.temperature_fallback[i])) {
+                return "temperature_fallback values must not be negative";
+            }
+        }
+    }
+    if (opts.vad_filter) {
+        if (!(opts.vad_threshold >= 0.0f && opts.vad_threshold <= 1.0f)) {
+            return "vad_threshold must be between 0 and 1";
+        }
+        if (opts.vad_min_silence_ms < 0 || opts.vad_min_speech_ms < 0 || opts.vad_speech_pad_ms < 0) {
+            return "VAD durations must not be negative";
+        }
+    }
+    if (opts.task && std::strcmp(opts.task, "transcribe") != 0 &&
+        std::strcmp(opts.task, "translate") != 0) {
+        return std::string("unknown task '") + opts.task + "' (use transcribe or translate)";
+    }
+    if (model.is_multilingual && opts.language && opts.language[0] != '\0' &&
+        std::strcmp(opts.language, "auto") != 0 &&
+        !model.tokenizer->contains_token("<|" + std::string(opts.language) + "|>")) {
+        return std::string("unknown language '") + opts.language + "'";
+    }
+    return {};
 }
 
 // Helper: Transcribe audio samples (core implementation)
@@ -1343,10 +1499,16 @@ static whisper_error_t transcribe_samples(
     }
 
     try {
+        const std::string invalid = validate_options(*model, opts);
+        if (!invalid.empty()) {
+            set_error(WHISPER_ERROR_INVALID_ARGUMENT, invalid);
+            return WHISPER_ERROR_INVALID_ARGUMENT;
+        }
+
         const float duration = AudioProcessor::get_duration(samples.size());
 
-        std::vector<whisper_segment_t> all_segments;
-        std::string full_text;
+        segment_list_t segment_list;
+        std::vector<whisper_segment_t>& all_segments = segment_list.segments;
 
         // Build generation options
         ctranslate2::models::WhisperOptions gen_opts;
@@ -1375,35 +1537,43 @@ static whisper_error_t transcribe_samples(
         // Detect language if needed
         std::string detected_language;
         float language_prob = 0.0f;
-        const bool auto_language = !opts.language || std::string(opts.language) == "auto";
+        const bool auto_language = !opts.language || opts.language[0] == '\0' ||
+                                   std::string(opts.language) == "auto";
         bool language_checked = false;
 
-        if (!auto_language) {
-            detected_language = opts.language;
+        if (!model->is_multilingual) {
+            // Match faster-whisper: English-only models always use "en".
+            detected_language = "en";
             language_prob = 1.0f;
             language_checked = true;
-        } else if (!model->is_multilingual) {
-            // Match faster-whisper: English-only models default to "en".
-            detected_language = "en";
+        } else if (!auto_language) {
+            detected_language = opts.language;
             language_prob = 1.0f;
             language_checked = true;
         }
 
         const bool use_logprob_threshold = opts.logprob_threshold != 0.0f;
 
-        // Default temperature fallback if not specified.
-        static const float default_temps[] = {0.0f, 0.2f, 0.4f, 0.6f, 0.8f, 1.0f};
-        const float* temps = opts.temperature_fallback ? opts.temperature_fallback : default_temps;
-        const size_t temp_count = opts.temperature_fallback_count > 0
-                                      ? opts.temperature_fallback_count
-                                      : 6;
+        // An explicit list wins. Otherwise sampling makes one attempt at its own
+        // temperature, an empty list one beam search, and NULL the default ladder.
+        std::vector<float> temps;
+        if (opts.temperature_fallback && opts.temperature_fallback_count > 0) {
+            temps.assign(opts.temperature_fallback,
+                         opts.temperature_fallback + opts.temperature_fallback_count);
+        } else if (opts.sampling_topk != 1) {
+            temps = {opts.sampling_temperature};
+        } else if (opts.temperature_fallback) {
+            temps = {0.0f};
+        } else {
+            temps = {0.0f, 0.2f, 0.4f, 0.6f, 0.8f, 1.0f};
+        }
 
         decode_ctx_t ctx;
         ctx.model = model;
         ctx.opts = &opts;
         ctx.base_gen_opts = &gen_opts;
-        ctx.temps = temps;
-        ctx.temp_count = temp_count;
+        ctx.temps = temps.data();
+        ctx.temp_count = temps.size();
         ctx.use_logprob_threshold = use_logprob_threshold;
         ctx.profile = &profile;
 
@@ -1414,7 +1584,7 @@ static whisper_error_t transcribe_samples(
                 mel = AudioProcessor::compute_mel_spectrogram(samples, model->n_mels);
             }
             run_generate_segments(ctx, mel, detected_language, language_prob,
-                                  language_checked, all_segments, full_text, nullptr);
+                                  language_checked, all_segments, nullptr);
         } else {
             std::vector<sample_range_t> speech_ranges;
             {
@@ -1446,7 +1616,7 @@ static whisper_error_t transcribe_samples(
                     mel = AudioProcessor::compute_mel_spectrogram(collapsed, model->n_mels);
                 }
                 run_generate_segments(ctx, mel, detected_language, language_prob,
-                                      language_checked, all_segments, full_text, &map);
+                                      language_checked, all_segments, &map);
             }
         }
 
@@ -1462,10 +1632,12 @@ static whisper_error_t transcribe_samples(
                 malloc(all_segments.size() * sizeof(whisper_segment_t))
             );
             if (!out_result->segments) {
+                whisper_result_free(out_result);
                 set_error(WHISPER_ERROR_OUT_OF_MEMORY, "Failed to allocate segments");
                 return WHISPER_ERROR_OUT_OF_MEMORY;
             }
             std::copy(all_segments.begin(), all_segments.end(), out_result->segments);
+            all_segments.clear();  // now owned by out_result
         } else {
             out_result->segments = nullptr;
         }
@@ -1474,6 +1646,9 @@ static whisper_error_t transcribe_samples(
         print_profile_report(profile, WHISPER_OK);
         return WHISPER_OK;
 
+    } catch (const std::bad_alloc&) {
+        set_error(WHISPER_ERROR_OUT_OF_MEMORY, "Out of memory during transcription");
+        return WHISPER_ERROR_OUT_OF_MEMORY;
     } catch (const std::exception& e) {
         set_error(WHISPER_ERROR_TRANSCRIPTION_FAILED, e.what());
         profile.total_ms = elapsed_ms(total_start);
@@ -1538,7 +1713,20 @@ whisper_error_t whisper_model_load(
         return WHISPER_ERROR_INVALID_ARGUMENT;
     }
 
+    if (config && config->device && config->device[0] != '\0' &&
+        std::strcmp(config->device, "cpu") != 0) {
+        set_error(WHISPER_ERROR_INVALID_ARGUMENT,
+                  std::string("Unsupported device '") + config->device + "' (only cpu is supported)");
+        return WHISPER_ERROR_INVALID_ARGUMENT;
+    }
+
     try {
+        const std::string model_dir = model_path;
+        if (!std::ifstream(model_dir + "/model.bin").good()) {
+            set_error(WHISPER_ERROR_MODEL_NOT_FOUND, "No readable model.bin in '" + model_dir + "'");
+            return WHISPER_ERROR_MODEL_NOT_FOUND;
+        }
+
         auto model = std::make_unique<whisper_model>();
 
         // Parse configuration
@@ -1547,43 +1735,46 @@ whisper_error_t whisper_model_load(
         size_t intra_threads = 0;
 
         if (config) {
-            compute_type = parse_compute_type(config->compute_type);
+            try {
+                compute_type = parse_compute_type(config->compute_type);
+            } catch (const std::invalid_argument& e) {
+                set_error(WHISPER_ERROR_INVALID_ARGUMENT, e.what());
+                return WHISPER_ERROR_INVALID_ARGUMENT;
+            }
             inter_threads = config->inter_threads > 0 ? config->inter_threads : 1;
             intra_threads = config->intra_threads >= 0 ? config->intra_threads : 0;
         }
 
-        // Load model with ReplicaPoolConfig API
-        // Note: Python's intra_threads maps to num_threads_per_replica
-        //       Python's inter_threads maps to max_queued_batches
+        // As in the Python binding, inter_threads is the number of workers and
+        // intra_threads the OpenMP threads each one uses. Workers share weights.
         ctranslate2::ReplicaPoolConfig pool_config;
         pool_config.num_threads_per_replica = intra_threads;
-        pool_config.max_queued_batches = inter_threads;
 
-        model->model = std::make_unique<ctranslate2::models::Whisper>(
-            model_path,
-            ctranslate2::Device::CPU,
-            compute_type,
-            std::vector<int>{0},  // device_indices
-            false,  // tensor_parallel
-            pool_config
-        );
+        ctranslate2::models::ModelLoader loader(model_dir);
+        loader.device = ctranslate2::Device::CPU;
+        loader.compute_type = compute_type;
+        loader.num_replicas_per_device = inter_threads;
+
+        model->model = std::make_unique<ctranslate2::models::Whisper>(loader, pool_config);
 
         model->is_multilingual = model->model->is_multilingual();
         model->n_mels = model->model->n_mels();
 
         // Load vocabulary from model directory (Python-free!)
-        std::string vocab_file_path = std::string(model_path) + "/vocabulary.txt";
-        std::ifstream vocab_file(vocab_file_path);
-        if (!vocab_file.is_open()) {
+        // Current converters write vocabulary.json (large-v3), older ones vocabulary.txt.
+        std::ifstream vocab_json(model_dir + "/vocabulary.json");
+        std::ifstream vocab_text(model_dir + "/vocabulary.txt");
+        if (vocab_json.is_open()) {
+            model->vocabulary = std::make_unique<ctranslate2::Vocabulary>(
+                ctranslate2::Vocabulary::from_json_file(vocab_json));
+        } else if (vocab_text.is_open()) {
+            model->vocabulary = std::make_unique<ctranslate2::Vocabulary>(
+                ctranslate2::Vocabulary::from_text_file(vocab_text));
+        } else {
             set_error(WHISPER_ERROR_MODEL_LOAD_FAILED,
-                     "Failed to load vocabulary file: " + vocab_file_path);
+                     "No vocabulary.json or vocabulary.txt in '" + model_dir + "'");
             return WHISPER_ERROR_MODEL_LOAD_FAILED;
         }
-
-        model->vocabulary = std::make_unique<ctranslate2::Vocabulary>(
-            ctranslate2::Vocabulary::from_text_file(vocab_file)
-        );
-        vocab_file.close();
 
         std::string tokenizer_file_path = std::string(model_path) + "/tokenizer.json";
         model->tokenizer = std::make_unique<ByteLevelBPETokenizer>(
@@ -1613,6 +1804,10 @@ bool whisper_model_is_multilingual(whisper_model_t model) {
 
 int32_t whisper_model_n_mels(whisper_model_t model) {
     return model ? model->n_mels : 0;
+}
+
+int32_t whisper_model_num_workers(whisper_model_t model) {
+    return model ? static_cast<int32_t>(model->model->num_replicas()) : 0;
 }
 
 void whisper_transcribe_options_init(whisper_transcribe_options_t* options) {
@@ -1665,13 +1860,7 @@ void whisper_result_free(whisper_result_t* result) {
 
         if (result->segments) {
             for (size_t i = 0; i < result->segment_count; ++i) {
-                free(result->segments[i].text);
-                if (result->segments[i].words) {
-                    for (size_t w = 0; w < result->segments[i].word_count; ++w) {
-                        free(result->segments[i].words[w].word);
-                    }
-                    free(result->segments[i].words);
-                }
+                free_segment(result->segments[i]);
             }
             free(result->segments);
             result->segments = nullptr;
@@ -1744,17 +1933,22 @@ whisper_error_t whisper_transcribe_pcm(
     // Initialize result
     std::memset(out_result, 0, sizeof(*out_result));
 
-    // Copy samples and transcribe
-    const auto copy_start = steady_clock::now();
-    std::vector<float> audio(samples, samples + sample_count);
-    return transcribe_samples(
-        model,
-        audio,
-        options,
-        out_result,
-        elapsed_ms(copy_start),
-        "pcm"
-    );
+    try {
+        // Copy samples and transcribe
+        const auto copy_start = steady_clock::now();
+        std::vector<float> audio(samples, samples + sample_count);
+        return transcribe_samples(
+            model,
+            audio,
+            options,
+            out_result,
+            elapsed_ms(copy_start),
+            "pcm"
+        );
+    } catch (const std::exception& e) {
+        set_error(WHISPER_ERROR_OUT_OF_MEMORY, e.what());
+        return WHISPER_ERROR_OUT_OF_MEMORY;
+    }
 }
 
 whisper_error_t whisper_detect_language_file(
@@ -1846,8 +2040,8 @@ whisper_error_t whisper_detect_language_pcm(
         set_error(WHISPER_ERROR_INVALID_MODEL, "Null model handle");
         return WHISPER_ERROR_INVALID_MODEL;
     }
-    if (!samples || !out_probs || !out_count) {
-        set_error(WHISPER_ERROR_INVALID_ARGUMENT, "Null argument");
+    if (!samples || sample_count == 0 || !out_probs || !out_count) {
+        set_error(WHISPER_ERROR_INVALID_ARGUMENT, "Null or empty argument");
         return WHISPER_ERROR_INVALID_ARGUMENT;
     }
     if (!model->is_multilingual) {
