@@ -16,11 +16,14 @@ CT2_TAG := v$(CT2_VERSION)
 DEPS_DIR := .deps
 CT2_SRC_DIR := $(DEPS_DIR)/src/CTranslate2-$(CT2_VERSION)
 CT2_BUILD_DIR := $(DEPS_DIR)/build/ctranslate2-$(CT2_VERSION)
+# Ruy provides the int8 kernels; OpenBLAS alone only supports float32.
+CT2_WITH_RUY ?= ON
 CT2_PREFIX := $(abspath $(DEPS_DIR)/ctranslate2-$(CT2_VERSION))
 CT2_CURRENT_LINK := $(abspath $(DEPS_DIR)/ctranslate2-current)
 CT2_CMAKE_DIR := $(CT2_PREFIX)/lib/cmake/ctranslate2
 CT2_LIB_DIR := $(CT2_CURRENT_LINK)/lib
-CT2_STAMP := $(CT2_PREFIX)/.installed
+# The backend is part of the stamp name so changing it triggers a rebuild.
+CT2_STAMP := $(CT2_PREFIX)/.installed-openblas-ruy-$(CT2_WITH_RUY)
 
 # Pinned onnxruntime dependency (for Silero VAD). Prebuilt CPU release.
 WITH_SILERO_VAD ?= ON
@@ -58,8 +61,9 @@ $(CT2_SRC_DIR):
 	mkdir -p $(dir $(CT2_SRC_DIR))
 	git clone --depth 1 --branch $(CT2_TAG) --recursive https://github.com/OpenNMT/CTranslate2.git $(CT2_SRC_DIR)
 
-$(CT2_STAMP): $(CT2_SRC_DIR)
+$(CT2_STAMP): | $(CT2_SRC_DIR)
 	@echo "==> Building pinned CTranslate2 $(CT2_VERSION)..."
+	rm -rf $(CT2_BUILD_DIR)
 	mkdir -p $(CT2_BUILD_DIR) $(CT2_PREFIX)
 	cd $(CT2_BUILD_DIR) && cmake $(abspath $(CT2_SRC_DIR)) \
 		-DCMAKE_BUILD_TYPE=Release \
@@ -70,10 +74,12 @@ $(CT2_STAMP): $(CT2_SRC_DIR)
 		-DBUILD_CLI=OFF \
 		-DWITH_MKL=OFF \
 		-DWITH_OPENBLAS=ON \
+		-DWITH_RUY=$(CT2_WITH_RUY) \
 		-DOPENMP_RUNTIME=COMP \
 		-DWITH_CUDA=OFF
 	$(MAKE) -C $(CT2_BUILD_DIR) -j$(NPROC)
 	$(MAKE) -C $(CT2_BUILD_DIR) install
+	rm -f $(CT2_PREFIX)/.installed*
 	touch $(CT2_STAMP)
 	@echo "==> Pinned CTranslate2 installed at $(CT2_PREFIX)"
 
@@ -227,6 +233,7 @@ help:
 	@echo "  CMAKE_BUILD_TYPE  - CMake build type (default: Release)"
 	@echo "  INSTALL_PREFIX    - Installation prefix (default: /usr/local)"
 	@echo "  CT2_VERSION       - Pinned CTranslate2 version (default: 4.7.1)"
+	@echo "  CT2_WITH_RUY      - Build the Ruy int8 backend (default: ON)"
 	@echo "  WITH_SILERO_VAD   - Build Silero ONNX VAD support (default: ON)"
 	@echo "  ORT_VERSION       - Pinned onnxruntime version (default: 1.20.1)"
 	@echo ""
