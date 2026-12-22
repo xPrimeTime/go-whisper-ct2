@@ -38,7 +38,7 @@ make
 git clone https://huggingface.co/Systran/faster-whisper-small whisper-small-ct2
 
 # 3. Set optimal threading for best performance
-export OMP_NUM_THREADS=12  # Adjust for your CPU (see Performance section)
+export OMP_NUM_THREADS=8  # Number of physical CPU cores
 
 # 4. Transcribe audio
 ./bin/whisper-ct2 -model ./whisper-small-ct2 audio.wav
@@ -67,24 +67,27 @@ export OMP_NUM_THREADS=12  # Adjust for your CPU (see Performance section)
 
 **Arch Linux:**
 ```bash
-sudo pacman -S cmake base-devel pkgconf libsndfile libsamplerate openblas
+sudo pacman -S cmake base-devel pkgconf libsndfile libsamplerate
 ```
 
 **Ubuntu/Debian:**
 ```bash
 sudo apt install cmake build-essential pkg-config \
-    libsndfile1-dev libsamplerate0-dev libopenblas-dev
+    libsndfile1-dev libsamplerate0-dev
 ```
 
 **Fedora:**
 ```bash
-sudo dnf install cmake gcc-c++ pkg-config libsndfile-devel libsamplerate-devel openblas-devel
+sudo dnf install cmake gcc-c++ pkg-config libsndfile-devel libsamplerate-devel
 ```
 
 **macOS:**
 ```bash
-brew install cmake pkg-config libsndfile libsamplerate openblas
+brew install cmake pkg-config libsndfile libsamplerate
 ```
+
+On CPUs other than x86-64 (such as ARM), also install OpenBLAS: `openblas` on
+Arch and Homebrew, `libopenblas-dev` on Ubuntu/Debian, `openblas-devel` on Fedora.
 
 ### CTranslate2
 
@@ -101,9 +104,17 @@ Verify the pinned build:
 ls .deps/ctranslate2-current/lib/libctranslate2.so*
 ```
 
-Note: `go-whisper-ct2` currently uses the CPU backend: OpenBLAS for float32 and
-Ruy (bundled with CTranslate2) for int8. Upgrading from v1.2.0 rebuilds
-CTranslate2 once, because that version was built without int8 support.
+`go-whisper-ct2` runs on the CPU only. `CT2_BACKEND` selects the math library:
+
+| `CT2_BACKEND` | Default on | float32 | int8 |
+|---------------|------------|---------|------|
+| `onednn` | x86-64 | oneDNN | oneDNN |
+| `openblas` | other CPUs | OpenBLAS (system package) | Ruy |
+
+oneDNN is what faster-whisper's x86-64 packages use. The first build downloads and
+compiles it into `.deps/`, which takes a few extra minutes. To switch, run
+`make CT2_BACKEND=openblas`; changing the backend, or upgrading from v1.2.0 or
+earlier, rebuilds CTranslate2 once.
 
 ### onnxruntime (Silero VAD)
 
@@ -171,7 +182,7 @@ go get github.com/xPrimeTime/go-whisper-ct2/pkg/whisper
 ```
 
 **What users need installed:**
-1. **System libraries**: libsndfile, libsamplerate, openblas
+1. **System libraries**: libsndfile, libsamplerate (and openblas with `CT2_BACKEND=openblas`)
 2. **This package's pinned CTranslate2 build**: built via `make deps-ct2` (or `make`)
 3. **This package's C++ library**: libwhisper_ct2.so (built via `make build-cpp`)
 
@@ -428,16 +439,17 @@ model, err := whisper.LoadModel("./model", config)
 ```
 
 To transcribe several files at once, raise `InterThreads` and call the model from
-several goroutines. With `float32`, also set `IntraThreads: 1`: common OpenBLAS
-packages run only one multi-threaded operation at a time, so workers with more
-threads wait for each other. `int8` is not affected. Four jobs of 18s audio with
-tiny.en on a 16-thread CPU:
+several goroutines. Keep `InterThreads * IntraThreads` at or below the number of
+physical cores. Four jobs of 18s audio with tiny.en and `IntraThreads: 2`, on 8 cores:
 
-| Compute type | IntraThreads | InterThreads 1 | InterThreads 4 |
-|--------------|--------------|----------------|----------------|
-| int8 | 2 | 2.49s | 0.97s |
-| float32 | 2 | 4.76s | 4.27s |
-| float32 | 1 | 7.86s | 2.17s |
+| Compute type | InterThreads 1 | InterThreads 4 |
+|--------------|----------------|----------------|
+| int8 | 1.26s | 0.60s |
+| float32 | 2.59s | 0.95s |
+
+With `CT2_BACKEND=openblas` and `float32`, also set `IntraThreads: 1`: common
+OpenBLAS packages run only one multi-threaded operation at a time, so workers with
+more threads wait for each other.
 
 ### Raw PCM Audio
 
@@ -603,50 +615,30 @@ automatically converted to use the float32 compute type instead.
 
 ### Performance Benchmarks
 
-Performance varies by CPU, build backend, and thread settings. The table below is a historical example from one test machine, not a guaranteed baseline.
+With the default oneDNN backend, speed is about the same as faster-whisper, because
+both spend their time in the same CTranslate2 and oneDNN code. Transcribing 18.4s of
+English on an AMD Ryzen 7 5800X3D (8 cores) with 8 threads:
 
-**Historical test setup:**
-- Model: whisper-small (float16 → auto-converted to float32)
-- Hardware: AMD Ryzen 7 5800X3D (8 cores, 16 threads)
-- Audio: harvard.wav, 18.4 seconds
+| Model | Compute type | go-whisper-ct2 | faster-whisper |
+|-------|--------------|----------------|----------------|
+| tiny.en | int8 | 0.19s | 0.18s |
+| tiny.en | float32 | 0.30s | 0.30s |
+| small | int8 | 1.12s | 1.11s |
+| small | float32 | 2.33s | 2.33s |
+| large-v3 | int8 | 6.1s | 5.6s |
+| large-v3 | float32 | 12.1s | 11.9s |
 
-For current numbers in your environment, run:
+Times exclude loading the model and decoding the audio file. The large-v3 rows are
+single runs. Measure your own system with:
 
 ```bash
-./bin/whisper-benchmark --model ./whisper-small-ct2 harvard.wav
+./bin/whisper-benchmark --model ./whisper-small-ct2 --compute-type int8 harvard.wav
 ./scripts/run-comparison.sh --model ./whisper-small-ct2 harvard.wav
 ```
 
-**Historical results:**
-
-| Implementation | Time | Real-Time Factor | vs Python |
-|----------------|------|------------------|-----------|
-| faster-whisper (Python, default) | 4.47s | 4.11x | Baseline |
-| go-whisper-ct2 (with OMP_NUM_THREADS=12) | 5.51s | 3.34x | **1.23x slower** |
-| go-whisper-ct2 (without OMP config) | 10.5s | 1.75x | 2.35x slower |
-
-**⚠️ IMPORTANT:** `OMP_NUM_THREADS` can significantly affect CPU performance.
-
-```bash
-# Example without OMP_NUM_THREADS: ~10s
-./bin/whisper-ct2 -model ./whisper-small-ct2 audio.wav
-
-# Example with tuned OMP_NUM_THREADS: ~5.5s
-export OMP_NUM_THREADS=12
-./bin/whisper-ct2 -model ./whisper-small-ct2 audio.wav
-```
-
-**Optimal OMP_NUM_THREADS by CPU:**
-- 16-thread CPU (8 cores): `OMP_NUM_THREADS=12`
-- 8-thread CPU (4 cores): `OMP_NUM_THREADS=6`
-- 4-thread CPU (2 cores): `OMP_NUM_THREADS=3`
-- **Rule of thumb**: Use 75% of your total thread count
-
-**Key Takeaways:**
-- Use the bundled benchmark tools instead of relying on fixed ratios
-- Both implementations use the same CTranslate2 model format
-- CPU thread tuning (`OMP_NUM_THREADS`) has a large impact
-- This project removes Python runtime requirements, but still depends on native C/C++ libraries
+**Threads:** use one per physical core, with `OMP_NUM_THREADS`, `-threads` or
+`IntraThreads`. Without any of them CTranslate2 picks a lower number, which was about
+25% slower on this CPU; using all 16 hardware threads was 15% slower or worse.
 
 See [PERFORMANCE.md](PERFORMANCE.md) for detailed analysis and optimization guide.
 
@@ -744,30 +736,15 @@ whisper: failed to load audio: ...
 
 ### Slow transcription
 
-**First: Check if OMP_NUM_THREADS is set!** This is the #1 cause of slow performance.
-
-```bash
-# Set optimal threading (critical for performance!)
-export OMP_NUM_THREADS=12  # Adjust for your CPU
-
-# Verify it's set
-echo $OMP_NUM_THREADS
-
-# Now transcribe
-./bin/whisper-ct2 -model ./whisper-small-ct2 audio.wav
-```
-
-**Additional optimization tips:**
-1. **Set OMP_NUM_THREADS** to ~75% of your CPU thread count (most important!)
-2. Use `int8_float32` compute type (if supported): `-compute-type int8_float32`
-3. Use smaller model (tiny or base for real-time)
-4. Specify language instead of auto-detect: `-language en`
-5. Reduce beam size: `-beam-size 1`
+1. Use `-compute-type int8`: about half the time of `float32`
+2. Set `OMP_NUM_THREADS` to the number of physical cores
+3. Use a smaller model (tiny or base for real-time)
+4. Reduce the beam size: `-beam-size 1`
 
 **Performance troubleshooting:**
 ```bash
 # Check current performance
-time OMP_NUM_THREADS=12 ./bin/whisper-ct2 -model ./model audio.wav
+time OMP_NUM_THREADS=8 ./bin/whisper-ct2 -model ./model audio.wav
 
 # Compare with different thread counts
 for threads in 4 8 12 16; do
@@ -830,8 +807,7 @@ The mel spectrogram computation is designed to closely follow OpenAI Whisper and
 | Runtime dependency | Python + packages | No Python runtime (native C/C++ libs required) |
 | Model format | CTranslate2 | CTranslate2 (same) |
 | Transcription quality | Reference | Targets parity (verify on your audio) |
-| Performance | Baseline | Depends on hardware/build/threading |
-| Performance (if OMP not set) | Baseline | Usually slower on CPU |
+| CPU performance | Baseline | About the same on x86-64 |
 | Silent chunk filtering | ✓ | ✓ |
 | Context conditioning | ✓ | ✓ |
 | Compression ratio checks | ✓ | ✓ |

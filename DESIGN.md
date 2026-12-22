@@ -451,24 +451,18 @@ Hello world, this is a transcription test.
 
 **System packages (Arch Linux)**:
 ```bash
-sudo pacman -S cmake base-devel pkgconf libsndfile libsamplerate openblas
+sudo pacman -S cmake base-devel pkgconf libsndfile libsamplerate
 ```
 
 **System packages (Ubuntu/Debian)**:
 ```bash
 sudo apt install cmake build-essential pkg-config \
-    libsndfile1-dev libsamplerate0-dev libopenblas-dev
+    libsndfile1-dev libsamplerate0-dev
 ```
 
-**CTranslate2** (build from source):
-```bash
-git clone --recursive https://github.com/OpenNMT/CTranslate2.git
-cd CTranslate2 && mkdir build && cd build
-cmake .. -DWITH_MKL=OFF -DWITH_OPENBLAS=ON -DCMAKE_BUILD_TYPE=Release
-make -j$(nproc)
-sudo make install
-sudo ldconfig
-```
+**CTranslate2 and its math library** are pinned and built into `.deps/` by
+`make deps-ct2`. `CT2_BACKEND` selects oneDNN (default on x86-64) or OpenBLAS with Ruy
+(default elsewhere, needs the system OpenBLAS package).
 
 ### Makefile Targets
 

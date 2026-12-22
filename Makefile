@@ -1,7 +1,7 @@
 # go-whisper-ct2 Makefile
 # Build orchestration for C++ library and Go bindings
 
-.PHONY: all build build-cpp build-go build-cli build-benchmark clean test test-cpp test-go install-cpp deps-ct2 deps-onnx clean-deps help
+.PHONY: all build build-cpp build-go build-cli build-benchmark clean test test-cpp test-go install-cpp deps-ct2 deps-onednn deps-onnx clean-deps help
 
 # Configuration
 BUILD_DIR := csrc/build
@@ -16,14 +16,44 @@ CT2_TAG := v$(CT2_VERSION)
 DEPS_DIR := .deps
 CT2_SRC_DIR := $(DEPS_DIR)/src/CTranslate2-$(CT2_VERSION)
 CT2_BUILD_DIR := $(DEPS_DIR)/build/ctranslate2-$(CT2_VERSION)
-# Ruy provides the int8 kernels; OpenBLAS alone only supports float32.
-CT2_WITH_RUY ?= ON
+
+# CPU math backend of CTranslate2:
+#   onednn    float32 and int8; the fastest on x86-64, and what faster-whisper's
+#             x86-64 wheels use
+#   openblas  OpenBLAS for float32 (needs the system package) and Ruy for int8
+# oneDNN's optimized kernels target x86-64, so other CPUs default to openblas.
+ifneq ($(filter x86_64 amd64,$(shell uname -m)),)
+CT2_BACKEND ?= onednn
+else
+CT2_BACKEND ?= openblas
+endif
+
+# Pinned oneDNN, linked statically into CTranslate2. Same version and options as
+# CTranslate2's own builds.
+ONEDNN_VERSION ?= 3.10.2
+ONEDNN_PREFIX := $(abspath $(DEPS_DIR)/onednn-$(ONEDNN_VERSION))
+ONEDNN_SRC_DIR := $(DEPS_DIR)/src/onednn-$(ONEDNN_VERSION)
+ONEDNN_BUILD_DIR := $(DEPS_DIR)/build/onednn-$(ONEDNN_VERSION)
+ONEDNN_STAMP := $(ONEDNN_PREFIX)/.installed
+ONEDNN_URL := https://github.com/uxlfoundation/oneDNN/archive/refs/tags/v$(ONEDNN_VERSION).tar.gz
+
+ifeq ($(CT2_BACKEND),onednn)
+CT2_BACKEND_ID := onednn-$(ONEDNN_VERSION)
+CT2_BACKEND_DEPS := $(ONEDNN_STAMP)
+CT2_BACKEND_FLAGS := -DWITH_DNNL=ON -DWITH_OPENBLAS=OFF -DWITH_RUY=OFF -DCMAKE_PREFIX_PATH=$(ONEDNN_PREFIX)
+else ifeq ($(CT2_BACKEND),openblas)
+CT2_BACKEND_ID := openblas-ruy
+CT2_BACKEND_DEPS :=
+CT2_BACKEND_FLAGS := -DWITH_DNNL=OFF -DWITH_OPENBLAS=ON -DWITH_RUY=ON
+else
+$(error CT2_BACKEND must be onednn or openblas, not '$(CT2_BACKEND)')
+endif
 CT2_PREFIX := $(abspath $(DEPS_DIR)/ctranslate2-$(CT2_VERSION))
 CT2_CURRENT_LINK := $(abspath $(DEPS_DIR)/ctranslate2-current)
 CT2_CMAKE_DIR := $(CT2_PREFIX)/lib/cmake/ctranslate2
 CT2_LIB_DIR := $(CT2_CURRENT_LINK)/lib
 # The backend is part of the stamp name so changing it triggers a rebuild.
-CT2_STAMP := $(CT2_PREFIX)/.installed-openblas-ruy-$(CT2_WITH_RUY)
+CT2_STAMP := $(CT2_PREFIX)/.installed-$(CT2_BACKEND_ID)
 
 # Pinned onnxruntime dependency (for Silero VAD). Prebuilt CPU release.
 WITH_SILERO_VAD ?= ON
@@ -61,8 +91,34 @@ $(CT2_SRC_DIR):
 	mkdir -p $(dir $(CT2_SRC_DIR))
 	git clone --depth 1 --branch $(CT2_TAG) --recursive https://github.com/OpenNMT/CTranslate2.git $(CT2_SRC_DIR)
 
-$(CT2_STAMP): | $(CT2_SRC_DIR)
-	@echo "==> Building pinned CTranslate2 $(CT2_VERSION)..."
+# Fetch and build pinned oneDNN locally
+deps-onednn: $(ONEDNN_STAMP)
+
+$(ONEDNN_STAMP):
+	@echo "==> Building pinned oneDNN $(ONEDNN_VERSION)..."
+	rm -rf $(ONEDNN_SRC_DIR) $(ONEDNN_BUILD_DIR)
+	mkdir -p $(ONEDNN_SRC_DIR)
+	curl -sSfL -o $(ONEDNN_SRC_DIR).tar.gz $(ONEDNN_URL)
+	tar xzf $(ONEDNN_SRC_DIR).tar.gz -C $(ONEDNN_SRC_DIR) --strip-components=1
+	rm -f $(ONEDNN_SRC_DIR).tar.gz
+	cmake -S $(ONEDNN_SRC_DIR) -B $(ONEDNN_BUILD_DIR) \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX=$(ONEDNN_PREFIX) \
+		-DCMAKE_INSTALL_LIBDIR=lib \
+		-DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+		-DONEDNN_LIBRARY_TYPE=STATIC \
+		-DONEDNN_BUILD_EXAMPLES=OFF \
+		-DONEDNN_BUILD_TESTS=OFF \
+		-DONEDNN_BUILD_GRAPH=OFF \
+		-DONEDNN_ENABLE_WORKLOAD=INFERENCE \
+		-DONEDNN_ENABLE_PRIMITIVE="CONVOLUTION;REORDER"
+	$(MAKE) -C $(ONEDNN_BUILD_DIR) -j$(NPROC)
+	$(MAKE) -C $(ONEDNN_BUILD_DIR) install
+	touch $(ONEDNN_STAMP)
+	@echo "==> Pinned oneDNN installed at $(ONEDNN_PREFIX)"
+
+$(CT2_STAMP): $(CT2_BACKEND_DEPS) | $(CT2_SRC_DIR)
+	@echo "==> Building pinned CTranslate2 $(CT2_VERSION) ($(CT2_BACKEND))..."
 	rm -rf $(CT2_BUILD_DIR)
 	mkdir -p $(CT2_BUILD_DIR) $(CT2_PREFIX)
 	cd $(CT2_BUILD_DIR) && cmake $(abspath $(CT2_SRC_DIR)) \
@@ -73,8 +129,7 @@ $(CT2_STAMP): | $(CT2_SRC_DIR)
 		-DBUILD_SHARED_LIBS=ON \
 		-DBUILD_CLI=OFF \
 		-DWITH_MKL=OFF \
-		-DWITH_OPENBLAS=ON \
-		-DWITH_RUY=$(CT2_WITH_RUY) \
+		$(CT2_BACKEND_FLAGS) \
 		-DOPENMP_RUNTIME=COMP \
 		-DWITH_CUDA=OFF
 	$(MAKE) -C $(CT2_BUILD_DIR) -j$(NPROC)
@@ -219,6 +274,7 @@ help:
 	@echo "  make install-cpp  - Install C++ library system-wide (requires sudo)"
 	@echo "  make install      - Install CLI to GOPATH/bin"
 	@echo "  make deps-ct2     - Build pinned CTranslate2 $(CT2_VERSION) locally"
+	@echo "  make deps-onednn  - Build pinned oneDNN $(ONEDNN_VERSION) locally"
 	@echo "  make deps-onnx    - Fetch onnxruntime $(ORT_VERSION) for Silero VAD"
 	@echo ""
 	@echo "  make clean        - Remove build artifacts"
@@ -233,7 +289,8 @@ help:
 	@echo "  CMAKE_BUILD_TYPE  - CMake build type (default: Release)"
 	@echo "  INSTALL_PREFIX    - Installation prefix (default: /usr/local)"
 	@echo "  CT2_VERSION       - Pinned CTranslate2 version (default: 4.7.1)"
-	@echo "  CT2_WITH_RUY      - Build the Ruy int8 backend (default: ON)"
+	@echo "  CT2_BACKEND       - CPU backend: onednn (x86-64 default) or openblas"
+	@echo "  ONEDNN_VERSION    - Pinned oneDNN version (default: 3.10.2)"
 	@echo "  WITH_SILERO_VAD   - Build Silero ONNX VAD support (default: ON)"
 	@echo "  ORT_VERSION       - Pinned onnxruntime version (default: 1.20.1)"
 	@echo ""

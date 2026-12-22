@@ -364,7 +364,7 @@ INTERPRETATION
 Go RTF:     3.34x (processes 3.34 seconds of audio per second)
 Python RTF: 4.11x (processes 4.11 seconds of audio per second)
 
-Note: Ensure OMP_NUM_THREADS is set appropriately (e.g., export OMP_NUM_THREADS=12)
+Note: Ensure OMP_NUM_THREADS is set appropriately (one thread per physical core)
 ```
 
 ## Testing Different Configurations
@@ -425,7 +425,7 @@ This can happen if:
 - Go version is using different compute type
 - Different number of threads
 - Different beam size
-- Python has MKL/OpenBLAS optimizations we don't have
+- Go was built with `CT2_BACKEND=openblas` (the default on x86-64, `onednn`, matches Python)
 
 Try:
 ```bash

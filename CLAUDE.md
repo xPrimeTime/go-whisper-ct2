@@ -17,7 +17,7 @@ make lint           # Run golangci-lint
 sudo make install-cpp  # Install C++ library system-wide
 ```
 
-The build fetches and compiles a pinned CTranslate2 (OpenBLAS + Ruy for int8) and onnxruntime into `.deps/`. After moving the project folder, run `make clean` first.
+The build fetches and compiles pinned oneDNN, CTranslate2 and onnxruntime into `.deps/`. `CT2_BACKEND=openblas` uses OpenBLAS + Ruy instead, the default on non-x86-64 CPUs. After moving the project folder, run `make clean` first.
 
 ## Architecture
 

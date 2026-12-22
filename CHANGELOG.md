@@ -10,8 +10,7 @@ Builds and models:
 - English-only models (`tiny.en`, `base.en`, ...) returned empty transcripts.
 - Models with `vocabulary.json` (large-v3) or list-style merges in
   `tokenizer.json` failed to load.
-- `int8` compute types failed with the default build. CTranslate2 is now built with
-  the Ruy backend; `make` rebuilds it once.
+- `int8` compute types failed with the default build.
 
 Crashes:
 - `WithTemperatureFallback` and `WithSuppressTokens` panicked with any value.
@@ -34,6 +33,10 @@ Results:
 
 ### Changed
 
+- CTranslate2 now uses oneDNN on x86-64 instead of OpenBLAS, as faster-whisper does.
+  Speed is about the same as faster-whisper, for float32 and int8. OpenBLAS no longer
+  needs to be installed there. `make` rebuilds CTranslate2 once; other CPUs, and
+  `make CT2_BACKEND=openblas`, use OpenBLAS with Ruy for int8.
 - Unsupported devices, unknown compute types, languages or tasks, and out-of-range
   options return `ErrInvalidArgument` instead of being ignored.
 - A missing model returns `ErrModelNotFound` instead of `ErrModelLoadFailed`.
